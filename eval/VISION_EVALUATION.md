@@ -1,8 +1,8 @@
 # Vision model calibration evaluation
 
 Static Conv calibration measured on three pretrained ImageNet CNNs. It works well on
-ResNet-18, loses a lot of accuracy on MobileNetV2 with `minmax`, and cannot calibrate the
-converted SqueezeNet graph without a workaround. The results led to new defaults: the
+ResNet-18 and loses a lot of accuracy on MobileNetV2 with `minmax`. v0.10.0 could not
+calibrate the converted SqueezeNet graph; this now works. The results led to new defaults: the
 `percentile:99.99` method, UINT8 activations and merging BatchNormalization. They are bounded to one CPU and runtime and are not general accuracy
 or speed claims.
 
@@ -80,6 +80,22 @@ Both runs use per-channel weights. With per-tensor weights merging is harmful: o
 75.38%. quantize-rs therefore merges only per-channel weights. That test used graphs folded
 by ONNX Runtime and is not part of the record.
 
+## Per-channel and per-tensor weights
+
+[Full record](results/vision-weight-settings-cpu.json): all three models as converted, on the
+same 2,625 images, with `--per-channel` and with no weight options. Without options, weights are
+per-tensor and asymmetric, and BatchNormalization is not merged.
+
+| Model | FP32 | No weight options | `--per-channel` | Per-channel minus no options, top-1 points |
+|-------|------|------|------|------|
+| ResNet-18 | 75.31%, 32.4 ms | 75.62%, 15.9 ms | 75.24%, **13.5 ms** | -0.38 [-1.07, +0.30] |
+| MobileNetV2 | 78.21%, 9.7 ms | 75.28%, 17.2 ms | 76.00%, **8.4 ms** | +0.72 [-0.53, +1.98] |
+| SqueezeNet | 59.66%, 7.0 ms | 59.31%, 5.5 ms | 58.55%, **4.8 ms** | -0.76 [-1.48, -0.05] |
+
+Per-channel was faster on all three models, and only with it did MobileNetV2 beat FP32. It was
+not more accurate overall: SqueezeNet lost slightly, and the other two differences are within
+their intervals.
+
 ## Findings
 
 - **`minmax` is unsafe for MobileNetV2.** `percentile:99.99` recovers most of the loss,
@@ -101,8 +117,8 @@ by ONNX Runtime and is not part of the record.
   MobileNetV2.
 - **Weight-only INT8 was slower than FP32 on all three models.** Its optimized graphs keep
   one DequantizeLinear per Conv and do not use the NCHWc Conv kernels the FP32 graphs use.
-- **SqueezeNet calibration fails in tract 0.21.** Its Dropout accepts one input, while
-  opset 13 passes the ratio as a second input. The error is explicit; no file is written.
+- **SqueezeNet calibration failed in v0.10.0.** Dropout in tract 0.21 accepts one input, while
+  opset 13 passes the ratio as a second input. Calibration now treats it as a pass-through.
 
 ## Method and limits
 
@@ -137,6 +153,8 @@ python eval/vision_evaluation.py --binary target/release/quantize-rs \
 python eval/vision_evaluation.py --binary target/release/quantize-rs \
   --models resnet18 mobilenetv2 --skip-folded --methods default default+unmerged \
   --first-image 1300 --images 2625
+python eval/vision_evaluation.py --binary target/release/quantize-rs \
+  --skip-folded --methods default default+pertensor --first-image 1300 --images 2625
 ```
 
 The dataset download is 342 MB and the runs took 7 to 15 minutes each on the recorded machine. This is

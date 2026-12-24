@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `calibrate --per-channel` without `--symmetric` (Python `per_channel=True` without
+  `symmetric=True`) wrote models that ONNX Runtime refused to run with its default graph
+  optimizations. Per-channel Conv calibration now always uses symmetric weights.
 - Calibration accepts Dropout in its opset 12+ form, with the ratio as an input. Models such
   as SqueezeNet previously failed with a tract error. The saved model keeps its Dropout.
 

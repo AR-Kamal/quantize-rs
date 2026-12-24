@@ -134,6 +134,12 @@ def main():
         run(args.binary, "calibrate", src, "--data", data, "-o", default, "--per-channel", "--symmetric")
         assert default.read_bytes() == (root / "percentile_99.99.onnx").read_bytes()
         assert default.read_bytes() != (root / "minmax.onnx").read_bytes()
+        # Every weight setting must run in ORT; asymmetric per-channel weights once did not.
+        for name, flags in [("per_channel_only", ["--per-channel"]), ("symmetric_only", ["--symmetric"]), ("no_weight_flags", [])]:
+            path = root / f"{name}.onnx"
+            run(args.binary, "calibrate", src, "--data", data, "-o", path, *flags)
+            check_accuracy(src, path, held_out)
+        assert default.read_bytes() == (root / "per_channel_only.onnx").read_bytes()
         signed = root / "signed.onnx"
         run(args.binary, "calibrate", src, "--data", data, "-o", signed, "--per-channel", "--symmetric", "--activation-type", "int8")
         for path, expected in [(default, TensorProto.UINT8), (signed, TensorProto.INT8)]:

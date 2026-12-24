@@ -31,7 +31,7 @@ now supports fixed FP32 `[1,K]` inputs through Rust and CLI.
 - BatchNormalization after a selected Conv is [merged](#batchnormalization) with
   per-channel weights.
 - Inline FP32 Conv weights. Weight quantization may be per-tensor or axis-0
-  per-channel, symmetric or asymmetric. Other operator weights stay FP32.
+  per-channel, symmetric or asymmetric. Per-channel weights are always symmetric. Other operator weights stay FP32.
 - Scalar asymmetric UINT8 activation quantization, or INT8 on request. Zero is included in
   each range. `symmetric` controls weights only, and weights are always INT8.
   See [activation type](#activation-type).

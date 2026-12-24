@@ -99,7 +99,7 @@ Conv is merged into it. Other operators remain floating point.
 |-----------|---------|
 | `calibration_data` | Required representative FP32 `.npy` data shaped `[samples,C,H,W]` |
 | `bits` | Must be 8 |
-| `per_channel`, `symmetric` | Weight settings; activations use scalar asymmetric 8-bit parameters |
+| `per_channel`, `symmetric` | Weight settings; `per_channel=True` always uses symmetric weights; activations use scalar asymmetric 8-bit parameters |
 | `method` | `percentile:99.99` (default; `minmax` in 0.10.0), `minmax`, `percentile` (99.9), `percentile:NN`, `entropy`, or `mse` |
 | `excluded_layers` | Conv initializer names to exclude |
 | `min_elements` | Skip smaller Conv weights |

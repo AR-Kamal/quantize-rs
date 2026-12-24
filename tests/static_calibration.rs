@@ -304,6 +304,34 @@ fn test_batch_norm_is_merged_only_for_selected_per_channel_weights() {
 }
 
 #[test]
+fn test_per_channel_weights_are_always_symmetric() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("source.onnx"), dir.path().join("out.onnx"));
+    let mut m = model();
+    // One-sided channels get different zero points when quantized asymmetrically.
+    let weight = &mut m.graph.as_mut().unwrap().initializer[0];
+    weight.dims = vec![2, 1, 1, 2];
+    weight.float_data = vec![0.1, 0.4, -0.3, -0.2];
+    m.graph.as_mut().unwrap().node[0].attribute[0].ints = vec![1, 2];
+    m.graph.as_mut().unwrap().output[0] = value("Y", &[1, 2, 2, 1]);
+    std::fs::write(&src, m.encode_to_vec()).unwrap();
+    let run = |per_channel: bool, symmetric: bool| {
+        let config = QuantConfig::int8()
+            .with_per_channel(per_channel)
+            .with_symmetric(symmetric);
+        let (src, dst) = (src.to_str().unwrap(), dst.to_str().unwrap());
+        quantize_static(src, dst, &data(1.0), config).unwrap();
+        let info = OnnxModel::load(dst).unwrap().try_load_quantized_info();
+        (std::fs::read(dst).unwrap(), info.unwrap().remove(0))
+    };
+    let (bytes, info) = run(true, false);
+    assert_eq!(info.zero_points, vec![0, 0]);
+    assert_eq!(bytes, run(true, true).0);
+    // Per-tensor weights still honor the setting.
+    assert_ne!(run(false, false).0, run(false, true).0);
+}
+
+#[test]
 fn test_default_method_ignores_rare_outliers_and_minmax_keeps_them() {
     let dir = tempfile::tempdir().unwrap();
     let (src, dst) = (dir.path().join("source.onnx"), dir.path().join("out.onnx"));

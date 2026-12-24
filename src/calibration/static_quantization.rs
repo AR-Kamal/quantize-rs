@@ -52,7 +52,8 @@ impl StaticQuantizationOptions {
 /// the quantized output of a selected upstream Conv. Activation ranges use the
 /// 99.99th percentile unless `config.calibration_method` is set.
 ///
-/// With per-channel weights, BatchNormalization that directly follows a selected Conv is
+/// Per-channel weights are always symmetric, because ONNX Runtime cannot run integer Conv
+/// otherwise. With per-channel weights, BatchNormalization that directly follows a selected Conv is
 /// merged into it. Weights use their own ranges. Activation parameters are computed from
 /// tensor-name-keyed statistics and saved as QuantizeLinear/DequantizeLinear
 /// pairs. Input and output tensor names are preserved. Speed depends on the
@@ -77,9 +78,12 @@ pub fn quantize_static_with_options(
     input_path: &str,
     output_path: &str,
     dataset: &CalibrationDataset,
-    config: QuantConfig,
+    mut config: QuantConfig,
     options: StaticQuantizationOptions,
 ) -> Result<()> {
+    // ONNX Runtime's integer Conv rejects per-channel weights whose zero points differ,
+    // so the saved model would not run.
+    config.symmetric |= config.per_channel;
     let mut model = OnnxModel::load(input_path)?;
     let shape = model.calibration_sample_shape()?;
     let elements = shape

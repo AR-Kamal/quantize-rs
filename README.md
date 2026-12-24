@@ -189,7 +189,8 @@ Methods include `minmax`, `percentile`, `percentile:NN`, `entropy`, and `mse`. A
 and `percentile` (99.9) in the CLI. `minmax` can lose a lot of accuracy on MobileNet-style
 models; see the [vision evaluation](eval/VISION_EVALUATION.md) and compare methods on your model.
 Activation ranges come from real inference; weight ranges come from the weights.
-The `symmetric` setting applies to weights. Activations use scalar asymmetric UINT8
+The `symmetric` setting applies to weights, and per-channel weights are always symmetric in
+this workflow. Activations use scalar asymmetric UINT8
 parameters; `--activation-type int8` (Python: `activation_type="int8"`) restores the signed
 activations written by 0.10.0. With per-channel weights, BatchNormalization is
 [merged into Conv](CALIBRATION.md#batchnormalization). Missing data and unsupported layouts return errors.

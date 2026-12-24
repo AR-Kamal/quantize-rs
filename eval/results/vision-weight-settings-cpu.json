@@ -1,0 +1,391 @@
+{
+  "evaluated_at_utc": "2026-12-24T19:27:17.906197+00:00",
+  "data": {
+    "url": "https://s3.amazonaws.com/fast-ai-imageclas/imagenette2-320.tgz",
+    "sha256": "569b4497c98db6dd29f335d1f109cf315fe127053cedf69010d047f0188e158c",
+    "seed": 2026,
+    "val_images": 2625,
+    "first_val_image": 1300,
+    "val_images_from_imagenet_val": 100,
+    "calibration_samples": 100,
+    "classes_scored": "argmax over all 1000 ImageNet classes"
+  },
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "processor": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel",
+    "python": "3.13.7",
+    "onnx": "1.20.1",
+    "onnxruntime": "1.22.1",
+    "numpy": "2.4.2",
+    "provider": "CPUExecutionProvider",
+    "intra_op_threads": 1,
+    "session_config": {
+      "session.x64quantprecision": "1"
+    }
+  },
+  "binary_sha256": "cddbc0b9db9912488ebdc88bc3000fdcd2f06f106d3c5926fea0ba829d7a853a",
+  "source_sha256": {
+    "resnet18": "4e8f8653e7a2222b3904cc3fe8e304cd8b339ce1d05fd24688162f86fb6df52c",
+    "mobilenetv2": "c1c513582d56afceff8516c73804e484c81c6a830712ab6d682253f4a3cd042f",
+    "squeezenet": "d95e2191e056f1912a9b8f6000da3b9c7818441b9eb48137033c2adbf6398bc8"
+  },
+  "results": {
+    "resnet18": {
+      "original": {
+        "fp32": {
+          "top1": 0.7531428571428571,
+          "top5": 0.9417142857142857,
+          "model_bytes": 46818737,
+          "model_sha256": "6a669361a713f86bc0b515b69168db6ebb7633ac2168b63056035c7533947588",
+          "latency_median_ms": 32.43745,
+          "latency_p95_ms": 34.339620000000004,
+          "latency_block_median_range_ms": [
+            32.126000000000005,
+            34.14335
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "com.microsoft.nchwc::Conv": 20,
+            "com.microsoft.nchwc::MaxPool": 1,
+            "com.microsoft.nchwc::GlobalAveragePool": 1,
+            "com.microsoft.nchwc::ReorderOutput": 1,
+            "ai.onnx::Flatten": 1,
+            "ai.onnx::Gemm": 1
+          }
+        },
+        "weight_int8": {
+          "top1": 0.7558095238095238,
+          "top5": 0.940952380952381,
+          "model_bytes": 13349528,
+          "model_sha256": "ce032ad2d210ad64833b5246bdaa2e3e52f0534cc34ead57114aac3482138189",
+          "latency_median_ms": 48.9166,
+          "latency_p95_ms": 58.293385,
+          "latency_block_median_range_ms": [
+            47.65835,
+            56.5768
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "ai.onnx::DequantizeLinear": 20,
+            "ai.onnx::Conv": 20,
+            "ai.onnx::BatchNormalization": 20,
+            "ai.onnx::Relu": 17,
+            "com.microsoft.nchwc::ReorderInput": 1,
+            "com.microsoft.nchwc::MaxPool": 1,
+            "com.microsoft.nchwc::ReorderOutput": 1,
+            "ai.onnx::Add": 8,
+            "ai.onnx::GlobalAveragePool": 1,
+            "ai.onnx::Flatten": 1,
+            "ai.onnx::Gemm": 1
+          },
+          "top1_change_pp": 0.26666666666666666,
+          "top1_change_95ci_pp": [
+            -0.1621393476637365,
+            0.6954726809970698
+          ],
+          "same_top1_as_fp32": 0.9756190476190476
+        },
+        "calibrated_default": {
+          "top1": 0.7523809523809524,
+          "top5": 0.9398095238095238,
+          "model_bytes": 13298867,
+          "model_sha256": "7e37125eafe8fa3fba47912147f81b144508a3951e0d9c8fce9a840863e90ebe",
+          "latency_median_ms": 13.49115,
+          "latency_p95_ms": 14.89808,
+          "latency_block_median_range_ms": [
+            13.097249999999999,
+            14.094
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "ai.onnx::QuantizeLinear": 19,
+            "ai.onnx::Transpose": 8,
+            "com.microsoft::QLinearConv": 20,
+            "ai.onnx::DequantizeLinear": 22,
+            "ai.onnx::Relu": 6,
+            "com.microsoft.nchwc::ReorderInput": 1,
+            "com.microsoft.nchwc::MaxPool": 1,
+            "com.microsoft.nchwc::ReorderOutput": 1,
+            "ai.onnx::Add": 8,
+            "ai.onnx::GlobalAveragePool": 1,
+            "ai.onnx::Flatten": 1,
+            "ai.onnx::Gemm": 1
+          },
+          "top1_change_pp": -0.0761904761904762,
+          "top1_change_95ci_pp": [
+            -0.6827783411580554,
+            0.5303973887771029
+          ],
+          "same_top1_as_fp32": 0.9542857142857143
+        },
+        "calibrated_default+pertensor": {
+          "top1": 0.7561904761904762,
+          "top5": 0.9413333333333334,
+          "model_bytes": 13341397,
+          "model_sha256": "70c2a531d41b3aa9651064660316ff1c059fdd871520f56f0406f1186cb3177d",
+          "latency_median_ms": 15.906749999999999,
+          "latency_p95_ms": 17.11044,
+          "latency_block_median_range_ms": [
+            15.495750000000001,
+            16.9407
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "ai.onnx::QuantizeLinear": 17,
+            "ai.onnx::Transpose": 37,
+            "com.microsoft::QLinearConv": 20,
+            "ai.onnx::DequantizeLinear": 20,
+            "ai.onnx::BatchNormalization": 20,
+            "ai.onnx::Relu": 6,
+            "com.microsoft.nchwc::ReorderInput": 1,
+            "com.microsoft.nchwc::MaxPool": 1,
+            "com.microsoft.nchwc::ReorderOutput": 1,
+            "ai.onnx::Add": 8,
+            "ai.onnx::GlobalAveragePool": 1,
+            "ai.onnx::Flatten": 1,
+            "ai.onnx::Gemm": 1
+          },
+          "top1_change_pp": 0.3047619047619048,
+          "top1_change_95ci_pp": [
+            -0.3374392286096455,
+            0.9469630381334551
+          ],
+          "same_top1_as_fp32": 0.9451428571428572
+        }
+      }
+    },
+    "mobilenetv2": {
+      "original": {
+        "fp32": {
+          "top1": 0.7820952380952381,
+          "top5": 0.9580952380952381,
+          "model_bytes": 14237803,
+          "model_sha256": "90e2cc4f542da8c0c7a194d856b22f9f9cb38d4fbbafb0f5e8c818c4958b4f3b",
+          "latency_median_ms": 9.69295,
+          "latency_p95_ms": 13.251755,
+          "latency_block_median_range_ms": [
+            9.2053,
+            13.31705
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "com.microsoft.nchwc::Conv": 54,
+            "com.microsoft.nchwc::GlobalAveragePool": 1,
+            "com.microsoft.nchwc::ReorderOutput": 1,
+            "ai.onnx::Reshape": 1
+          }
+        },
+        "weight_int8": {
+          "top1": 0.7805714285714286,
+          "top5": 0.9588571428571429,
+          "model_bytes": 3946015,
+          "model_sha256": "9d5e5ea4db2ed1144d7d6c74325d83d8be902025cea9a94b4141157de847de05",
+          "latency_median_ms": 25.03035,
+          "latency_p95_ms": 28.59656,
+          "latency_block_median_range_ms": [
+            24.3699,
+            28.5437
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "ai.onnx::DequantizeLinear": 54,
+            "ai.onnx::Conv": 54,
+            "ai.onnx::BatchNormalization": 53,
+            "ai.onnx::Relu": 36,
+            "ai.onnx::Add": 10,
+            "ai.onnx::GlobalAveragePool": 1,
+            "ai.onnx::Reshape": 1
+          },
+          "top1_change_pp": -0.1523809523809524,
+          "top1_change_95ci_pp": [
+            -0.8607071613908763,
+            0.5559452566289715
+          ],
+          "same_top1_as_fp32": 0.9493333333333334
+        },
+        "calibrated_default": {
+          "top1": 0.76,
+          "top5": 0.9481904761904761,
+          "model_bytes": 3748629,
+          "model_sha256": "97d69b5a3f09243e509f8bd2676eb7d41d70c7f8f1a5121a83a4ba48063f5d17",
+          "latency_median_ms": 8.3833,
+          "latency_p95_ms": 9.27278,
+          "latency_block_median_range_ms": [
+            8.090150000000001,
+            8.80245
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "ai.onnx::QuantizeLinear": 46,
+            "ai.onnx::Transpose": 4,
+            "com.microsoft::QLinearConv": 54,
+            "ai.onnx::DequantizeLinear": 50,
+            "com.microsoft::QLinearAdd": 1,
+            "ai.onnx::Add": 9,
+            "ai.onnx::Relu": 1,
+            "ai.onnx::GlobalAveragePool": 1,
+            "ai.onnx::Reshape": 1
+          },
+          "top1_change_pp": -2.2095238095238097,
+          "top1_change_95ci_pp": [
+            -3.235255974117219,
+            -1.1837916449303998
+          ],
+          "same_top1_as_fp32": 0.8902857142857142
+        },
+        "calibrated_default+pertensor": {
+          "top1": 0.7527619047619047,
+          "top5": 0.9352380952380952,
+          "model_bytes": 3902273,
+          "model_sha256": "fa9026ce6db429571148ac3fccdbeb1dc9a55f071fcf466d7f1406769629f8ad",
+          "latency_median_ms": 17.21485,
+          "latency_p95_ms": 25.49345,
+          "latency_block_median_range_ms": [
+            16.3536,
+            19.0216
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "ai.onnx::QuantizeLinear": 54,
+            "ai.onnx::Transpose": 108,
+            "com.microsoft::QLinearConv": 54,
+            "ai.onnx::DequantizeLinear": 54,
+            "ai.onnx::BatchNormalization": 53,
+            "ai.onnx::Add": 10,
+            "ai.onnx::Relu": 1,
+            "ai.onnx::GlobalAveragePool": 1,
+            "ai.onnx::Reshape": 1
+          },
+          "top1_change_pp": -2.933333333333333,
+          "top1_change_95ci_pp": [
+            -4.19769672788471,
+            -1.6689699387819563
+          ],
+          "same_top1_as_fp32": 0.8335238095238096
+        }
+      }
+    },
+    "squeezenet": {
+      "original": {
+        "fp32": {
+          "top1": 0.5965714285714285,
+          "top5": 0.8213333333333334,
+          "model_bytes": 4953183,
+          "model_sha256": "78ea307579da8bdbe4fe027932fb29113c18003b508d14df7cf70abe44d3d7af",
+          "latency_median_ms": 6.992900000000001,
+          "latency_p95_ms": 7.784785,
+          "latency_block_median_range_ms": [
+            6.87335,
+            7.739599999999999
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "com.microsoft.nchwc::Conv": 26,
+            "com.microsoft.nchwc::MaxPool": 3,
+            "ai.onnx::Concat": 8,
+            "com.microsoft.nchwc::ReorderOutput": 1,
+            "ai.onnx::GlobalAveragePool": 1,
+            "ai.onnx::Flatten": 1,
+            "ai.onnx::Softmax": 1,
+            "ai.onnx::Reshape": 1
+          }
+        },
+        "weight_int8": {
+          "top1": 0.5923809523809523,
+          "top5": 0.8224761904761905,
+          "model_bytes": 1285690,
+          "model_sha256": "c1baeffa292c2e1b4ce786d9fc0ac283285bd1fb044254aaf7a8167fe4060aaa",
+          "latency_median_ms": 9.6241,
+          "latency_p95_ms": 10.688775,
+          "latency_block_median_range_ms": [
+            9.3881,
+            10.3076
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "ai.onnx::DequantizeLinear": 26,
+            "com.microsoft::FusedConv": 26,
+            "com.microsoft.nchwc::ReorderInput": 3,
+            "com.microsoft.nchwc::MaxPool": 3,
+            "com.microsoft.nchwc::ReorderOutput": 3,
+            "ai.onnx::Concat": 8,
+            "ai.onnx::GlobalAveragePool": 1,
+            "ai.onnx::Flatten": 1,
+            "ai.onnx::Softmax": 1,
+            "ai.onnx::Reshape": 1
+          },
+          "top1_change_pp": -0.41904761904761906,
+          "top1_change_95ci_pp": [
+            -0.8344648290550649,
+            -0.003630409040173213
+          ],
+          "same_top1_as_fp32": 0.9756190476190476
+        },
+        "calibrated_default": {
+          "top1": 0.5855238095238096,
+          "top5": 0.820952380952381,
+          "model_bytes": 1305086,
+          "model_sha256": "3a943c704cdf7ff7e0b5ad37d1254dd73bb19d881e99998b2a260c74615a047c",
+          "latency_median_ms": 4.8035,
+          "latency_p95_ms": 5.669675,
+          "latency_block_median_range_ms": [
+            4.69095,
+            4.9901
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "ai.onnx::QuantizeLinear": 18,
+            "ai.onnx::Transpose": 2,
+            "com.microsoft::QLinearConv": 26,
+            "ai.onnx::DequantizeLinear": 26,
+            "com.microsoft::NhwcMaxPool": 3,
+            "ai.onnx::Relu": 17,
+            "ai.onnx::Concat": 8,
+            "ai.onnx::GlobalAveragePool": 1,
+            "ai.onnx::Flatten": 1,
+            "ai.onnx::Softmax": 1,
+            "ai.onnx::Reshape": 1
+          },
+          "top1_change_pp": -1.1047619047619048,
+          "top1_change_95ci_pp": [
+            -1.8389278385741257,
+            -0.3705959709496837
+          ],
+          "same_top1_as_fp32": 0.9158095238095239
+        },
+        "calibrated_default+pertensor": {
+          "top1": 0.5931428571428572,
+          "top5": 0.8156190476190476,
+          "model_bytes": 1284954,
+          "model_sha256": "4a1890d3f825bf67c5518f6b33731cf50fc1fd3aa66b0bfed182dcab1bad4fc3",
+          "latency_median_ms": 5.529400000000001,
+          "latency_p95_ms": 6.121969999999999,
+          "latency_block_median_range_ms": [
+            5.43135,
+            5.7224
+          ],
+          "latency_runs": 100,
+          "optimized_ops": {
+            "ai.onnx::QuantizeLinear": 18,
+            "ai.onnx::Transpose": 2,
+            "com.microsoft::QLinearConv": 26,
+            "ai.onnx::DequantizeLinear": 26,
+            "com.microsoft::NhwcMaxPool": 3,
+            "ai.onnx::Relu": 17,
+            "ai.onnx::Concat": 8,
+            "ai.onnx::GlobalAveragePool": 1,
+            "ai.onnx::Flatten": 1,
+            "ai.onnx::Softmax": 1,
+            "ai.onnx::Reshape": 1
+          },
+          "top1_change_pp": -0.34285714285714286,
+          "top1_change_95ci_pp": [
+            -1.1434605064384968,
+            0.4577462207242112
+          ],
+          "same_top1_as_fp32": 0.9017142857142857
+        }
+      }
+    }
+  }
+}
