@@ -39,8 +39,11 @@ def build_model(path):
     onnx.save(model, path)
 
 
-def build_batch_norm_model(path):
-    """Conv -> BatchNormalization -> Relu -> Dropout -> Conv -> BatchNormalization, like common CNN exports."""
+def build_batch_norm_model(path, dead_channel=False):
+    """Conv -> BatchNormalization -> Relu -> Dropout -> Conv -> BatchNormalization, like common CNN exports.
+
+    dead_channel zeroes one BatchNormalization scale, as in pruned models: the channel only outputs its offset.
+    """
     rng = np.random.default_rng(34)
     nodes, tensors, value = [], [], "X"
     for i, (inputs, outputs) in enumerate([(3, 4), (4, 2)]):
@@ -50,6 +53,12 @@ def build_batch_norm_model(path):
             ("w", rng.normal(0, 0.2, (outputs, inputs, 3, 3))), ("s", rng.uniform(0.5, 2, outputs)),
             ("b", rng.normal(0, 0.3, outputs)), ("m", rng.normal(0, 0.1, outputs)), ("v", rng.uniform(0.05, 0.5, outputs))]]
         if not i:
+            if dead_channel:
+                for name, number in [("s0", 0.0), ("b0", 1.0)]:
+                    tensor = next(t for t in tensors if t.name == name)
+                    values = numpy_helper.to_array(tensor).copy()
+                    values[0] = number
+                    tensor.CopyFrom(numpy_helper.from_array(values, name))
             # The opset 13 Dropout form with a ratio input and an unused mask output.
             nodes += [helper.make_node("Relu", ["n0"], ["r0"]), helper.make_node("Dropout", ["r0", "ratio"], ["d0", "mask"])]
             tensors.append(numpy_helper.from_array(np.float32(0.5), "ratio"))
@@ -164,6 +173,13 @@ def main():
             assert json.loads(run(args.binary, "benchmark", bn_src, path, "--format", "json").stdout)["structure_preserved"], name
         operators = [n.op_type for n in onnx.load(root / "bn_merged.optimized.onnx").graph.node]
         assert "Conv" not in operators and operators.count("QLinearConv") == 2, operators
+        # The merged bias of a dead channel once overflowed INT32 in ORT and vanished without an error.
+        dead_src = root / "dead.onnx"
+        build_batch_norm_model(dead_src, dead_channel=True)
+        for name, flags in [("dead_merged", ["--per-channel"]), ("dead_kept", ["--per-channel", "--no-fold-batch-norm"])]:
+            path = root / f"{name}.onnx"
+            run(args.binary, "calibrate", dead_src, "--data", data, "-o", path, *flags)
+            check_accuracy(dead_src, path, held_out)
         dst = root / "excluded.onnx"
         run(args.binary, "calibrate", src, "--data", data, "-o", dst, "--exclude", "second.weight", "--method", "minmax")
         g = onnx.load(dst).graph

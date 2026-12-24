@@ -179,7 +179,7 @@ fn is_inference_batch_norm(node: &NodeProto) -> bool {
 }
 
 /// Inline FP32 values, or `None` if the type or payload does not match the shape.
-fn f32_values(tensor: &TensorProto) -> Option<Vec<f32>> {
+pub(super) fn f32_values(tensor: &TensorProto) -> Option<Vec<f32>> {
     if tensor.data_type != DataType::Float as i32 {
         return None;
     }

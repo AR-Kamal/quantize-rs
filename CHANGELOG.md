@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `calibrate --per-channel` without `--symmetric` (Python `per_channel=True` without
   `symmetric=True`) wrote models that ONNX Runtime refused to run with its default graph
   optimizations. Per-channel Conv calibration now always uses symmetric weights.
+- A Conv channel with near-zero weights and a normal bias, as in pruned models, could
+  overflow the INT32 bias in ONNX Runtime. The channel then lost its bias without an error.
+  Calibration now raises such weight scales until the bias fits. Other channels and the
+  evaluated ResNet-18, MobileNetV2 and SqueezeNet models are unchanged.
 - Calibration accepts Dropout in its opset 12+ form, with the ratio as an input. Models such
   as SqueezeNet previously failed with a tract error. The saved model keeps its Dropout.
 

@@ -142,6 +142,14 @@ weights fell from 71.75% to 42.88% top-1 when merged.
 `fold_batch_norm=False` in Python, or
 `StaticQuantizationOptions::default().with_fold_batch_norm(false)` in Rust to keep the nodes.
 
+### Channels with near-zero weights
+
+Pruned or dead channels can have weights near zero and a normal bias, often as a result of
+merging. Runtimes store the bias of an integer Conv as INT32 in steps of
+`input scale * weight scale`, which would overflow for such a channel. Calibration raises the
+weight scale of these channels until the bias fits, whether or not anything was merged. Their
+weights lose precision only where they are negligible compared to the bias.
+
 ## Migration from v0.9
 
 - `Quantizer::with_calibration` is deprecated. Every quantization entry point on

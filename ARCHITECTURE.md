@@ -70,6 +70,8 @@ statistics to weights. Standalone `ActivationEstimator` also reports tensor name
 With per-channel weights, `src/onnx_utils/batch_norm.rs` first merges BatchNormalization
 into the selected Conv nodes. The Conv takes the BatchNormalization output name, so inference
 on the source file still yields the right statistics for every remaining tensor.
+Before saving, `fit_conv_biases` in `src/onnx_utils/calibrated.rs` raises weight scales that
+would overflow the INT32 bias of an integer Conv.
 
 Each selected Conv input receives scalar UINT8 QDQ (INT8 on request), shared by selected consumers
 of that edge. A selected upstream Conv output already has QDQ and is reused.
