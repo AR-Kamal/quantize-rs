@@ -40,7 +40,7 @@ def build_model(path):
 
 
 def build_batch_norm_model(path):
-    """Conv -> BatchNormalization -> Relu -> Conv -> BatchNormalization, like common CNN exports."""
+    """Conv -> BatchNormalization -> Relu -> Dropout -> Conv -> BatchNormalization, like common CNN exports."""
     rng = np.random.default_rng(34)
     nodes, tensors, value = [], [], "X"
     for i, (inputs, outputs) in enumerate([(3, 4), (4, 2)]):
@@ -50,8 +50,10 @@ def build_batch_norm_model(path):
             ("w", rng.normal(0, 0.2, (outputs, inputs, 3, 3))), ("s", rng.uniform(0.5, 2, outputs)),
             ("b", rng.normal(0, 0.3, outputs)), ("m", rng.normal(0, 0.1, outputs)), ("v", rng.uniform(0.05, 0.5, outputs))]]
         if not i:
-            nodes.append(helper.make_node("Relu", ["n0"], ["r0"]))
-            value = "r0"
+            # The opset 13 Dropout form with a ratio input and an unused mask output.
+            nodes += [helper.make_node("Relu", ["n0"], ["r0"]), helper.make_node("Dropout", ["r0", "ratio"], ["d0", "mask"])]
+            tensors.append(numpy_helper.from_array(np.float32(0.5), "ratio"))
+            value = "d0"
     graph = helper.make_graph(nodes, "batch_norm_smoke", [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 3, 8, 8])],
                               [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 2, 8, 8])], tensors)
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
@@ -149,7 +151,8 @@ def main():
                                        ("bn_per_tensor", [], 2)]:
             path = root / f"{name}.onnx"
             run(args.binary, "calibrate", bn_src, "--data", data, "-o", path, "--symmetric", *flags)
-            assert sum(n.op_type == "BatchNormalization" for n in onnx.load(path).graph.node) == remaining, name
+            operators = [n.op_type for n in onnx.load(path).graph.node]
+            assert operators.count("BatchNormalization") == remaining and operators.count("Dropout") == 1, (name, operators)
             check_accuracy(bn_src, path, held_out)
             assert json.loads(run(args.binary, "validate", bn_src, path, "--format", "json").stdout)["validation_passed"]
             assert json.loads(run(args.binary, "benchmark", bn_src, path, "--format", "json").stdout)["structure_preserved"], name

@@ -6,7 +6,8 @@
 //! Weight ranges must always be computed from the weights themselves.
 
 use crate::errors::{QuantizeError, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use tract_onnx::pb;
 use tract_onnx::prelude::*;
 
 use crate::calibration::stats::ActivationStats;
@@ -73,11 +74,10 @@ impl ActivationEstimator {
 
     fn prepare(model: OnnxModel, onnx_path: &str, names: Option<&[String]>) -> Result<Self> {
         // --- Load with tract ---
-        let mut tract_model = tract_onnx::onnx().model_for_path(onnx_path).map_err(|e| {
-            QuantizeError::Calibration {
+        let mut tract_model =
+            load_tract_model(onnx_path).map_err(|e| QuantizeError::Calibration {
                 reason: format!("tract failed to load ONNX model '{}': {e}", onnx_path),
-            }
-        })?;
+            })?;
 
         // tract labels computational outputs but names sources by ONNX input
         // name. Give those input outlets explicit labels as well.
@@ -309,6 +309,84 @@ impl ActivationEstimator {
 // Helpers
 // ===========================================================================
 
+/// Load a model for inference, working around operator forms tract 0.21 rejects.
+fn load_tract_model(path: &str) -> TractResult<InferenceModel> {
+    let framework = tract_onnx::onnx();
+    let mut proto = framework.proto_model_for_path(path)?;
+    bypass_inference_dropout(&mut proto);
+    // The rest matches `model_for_path`. The directory resolves external tensor files.
+    let directory = std::path::Path::new(path).parent().and_then(|p| p.to_str());
+    let parsed = framework.parse(&proto, directory)?;
+    if let Some(name) = parsed.unresolved_inputs.first() {
+        tract_core::internal::bail!("could not resolve input '{name}'");
+    }
+    Ok(parsed.model)
+}
+
+/// Turn Dropout nodes with a ratio or training-mode input into Identity.
+///
+/// From opset 12 these are inputs instead of attributes, which tract 0.21 rejects.
+/// Dropout passes data through unless training mode is on. Nodes that may train or whose
+/// mask is used stay unchanged. Only the inference copy changes, never the saved model.
+fn bypass_inference_dropout(proto: &mut pb::ModelProto) -> usize {
+    let Some(graph) = proto.graph.as_mut() else {
+        return 0;
+    };
+    // Subgraphs can read outer tensors, so a named mask may be used there.
+    let has_subgraphs = graph
+        .node
+        .iter()
+        .flat_map(|n| &n.attribute)
+        .any(|a| a.g.is_some() || !a.graphs.is_empty());
+    let used: HashSet<String> = graph
+        .node
+        .iter()
+        .flat_map(|n| n.input.iter().cloned())
+        .chain(graph.output.iter().map(|o| o.name.clone()))
+        .collect();
+    let constants = graph.node.iter().filter(|n| n.op_type == "Constant");
+    let disabled: HashSet<String> = graph
+        .initializer
+        .iter()
+        .filter(|t| is_false(t))
+        .map(|t| t.name.clone())
+        .chain(constants.filter_map(|n| {
+            let value = n.attribute.iter().find(|a| a.name == "value")?.t.as_ref()?;
+            is_false(value).then(|| n.output.first().cloned())?
+        }))
+        .collect();
+    let mut count = 0;
+    for node in &mut graph.node {
+        let default_domain = node.domain.is_empty() || node.domain == "ai.onnx";
+        if node.op_type != "Dropout" || !default_domain || node.input.len() < 2 {
+            continue;
+        }
+        let trains = node
+            .input
+            .get(2)
+            .is_some_and(|name| !name.is_empty() && !disabled.contains(name));
+        let mask_used = node
+            .output
+            .get(1)
+            .is_some_and(|mask| !mask.is_empty() && (has_subgraphs || used.contains(mask)));
+        if trains || mask_used {
+            continue;
+        }
+        node.op_type = "Identity".into();
+        node.input.truncate(1);
+        node.output.truncate(1);
+        node.attribute.clear();
+        count += 1;
+    }
+    count
+}
+
+/// Whether a tensor is a single boolean `false`.
+fn is_false(tensor: &pb::TensorProto) -> bool {
+    tensor.data_type == pb::tensor_proto::DataType::Bool as i32
+        && (tensor.raw_data == [0] || (tensor.raw_data.is_empty() && tensor.int32_data == [0]))
+}
+
 /// Extract f32 data from a tract tensor.
 ///
 /// tract tensors can be various types (f32, f16, i32, etc.). For activation
@@ -347,6 +425,77 @@ fn extract_f32_data(tensor: &Tensor) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropout_is_bypassed_only_when_it_cannot_change_the_data() {
+        let bool_tensor = |name: &str, value: u8| pb::TensorProto {
+            name: name.into(),
+            data_type: pb::tensor_proto::DataType::Bool as i32,
+            raw_data: vec![value],
+            ..Default::default()
+        };
+        for (inputs, outputs, mask_used, bypassed) in [
+            (vec!["x", "ratio"], vec!["y"], false, 1),
+            (vec!["x", "ratio"], vec!["y", "mask"], false, 1),
+            (vec!["x", "ratio"], vec!["y", "mask"], true, 0),
+            (vec!["x", "", "off"], vec!["y"], false, 1),
+            (vec!["x", "ratio", "off_constant"], vec!["y"], false, 1),
+            (vec!["x", "ratio", "on"], vec!["y"], false, 0),
+            (vec!["x", "ratio", "computed"], vec!["y"], false, 0),
+            // tract already accepts the attribute form.
+            (vec!["x"], vec!["y"], false, 0),
+        ] {
+            let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let mut nodes = vec![
+                pb::NodeProto {
+                    op_type: "Constant".into(),
+                    output: vec!["off_constant".into()],
+                    attribute: vec![pb::AttributeProto {
+                        name: "value".into(),
+                        t: Some(bool_tensor("", 0)),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                pb::NodeProto {
+                    op_type: "Dropout".into(),
+                    input: strings(&inputs),
+                    output: strings(&outputs),
+                    ..Default::default()
+                },
+            ];
+            if mask_used {
+                nodes.push(pb::NodeProto {
+                    op_type: "Not".into(),
+                    input: vec!["mask".into()],
+                    output: vec!["z".into()],
+                    ..Default::default()
+                });
+            }
+            let mut proto = pb::ModelProto {
+                graph: Some(pb::GraphProto {
+                    node: nodes,
+                    initializer: vec![bool_tensor("off", 0), bool_tensor("on", 1)],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert_eq!(bypass_inference_dropout(&mut proto), bypassed, "{inputs:?}");
+            let node = &proto.graph.unwrap().node[1];
+            if bypassed == 1 {
+                assert_eq!(node.op_type, "Identity");
+                assert_eq!(
+                    (&node.input[..], &node.output[..]),
+                    (&strings(&["x"])[..], &strings(&["y"])[..])
+                );
+            } else {
+                assert_eq!(
+                    (&node.op_type[..], node.input.len()),
+                    ("Dropout", inputs.len())
+                );
+            }
+        }
+    }
 
     #[test]
     #[ignore] // Requires ONNX model file on disk

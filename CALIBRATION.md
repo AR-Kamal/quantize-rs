@@ -52,7 +52,9 @@ Shared data inputs reuse one QDQ pair. Conv weights shared with a non-Conv use a
 rejected. `layer_bits` is exposed consistently but accepts only 8 in this path.
 
 Graph input/output names are preserved. QDQ nodes appear before their consumers;
-generated activation names avoid graph and weight-QDQ names. Transform validation
+generated activation names avoid graph and weight-QDQ names. Dropout is treated as a
+pass-through during calibration, unless it may run in training mode or its mask is used, and
+stays in the saved model. Transform validation
 runs before the existing atomic save. Failures do not replace an existing output.
 
 ## Usage

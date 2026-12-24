@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SqueezeNet on Imagenette. See [results and limitations](eval/VISION_EVALUATION.md),
   including the `minmax` accuracy loss on MobileNetV2 that motivated the new default.
 
+### Fixed
+
+- Calibration accepts Dropout in its opset 12+ form, with the ratio as an input. Models such
+  as SqueezeNet previously failed with a tract error. The saved model keeps its Dropout.
+
 ## [0.10.0] - 2026-09-11
 
 This version focuses on quantization correctness, reproducible evaluation, and
