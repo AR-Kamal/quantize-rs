@@ -14,6 +14,7 @@ See [CALIBRATION.md](CALIBRATION.md) for its precise restrictions and migration.
 | `src/onnx_utils/mod.rs` | ONNX loading, metadata, initializer extraction, QDQ introspection and atomic saving |
 | `src/onnx_utils/graph_builder.rs` | Weight QDQ transform, connectivity validation and opset migration |
 | `src/onnx_utils/calibrated.rs` | Static Conv eligibility, activation QDQ insertion, collision-free activation names and transactional candidate transform |
+| `src/onnx_utils/matrix_calibrated.rs` | Experimental MatMul/Gemm eligibility, fixed `[1,K]` input validation and calibration planning |
 | `src/onnx_utils/quantization_nodes.rs` | Internal protobuf builders and native INT4 wire packing |
 | `src/calibration/static_quantization.rs` | Public `quantize_static` orchestration and representative dataset validation |
 | `src/calibration/inference.rs` | tract inference, original tensor labels and activation statistics collection |

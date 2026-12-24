@@ -81,6 +81,8 @@ the largest relative RMSE is 3.14%. Eleven single-layer/serial cases execute
 integer matrix kernels. Two fan-out cases retain float Gemm/MatMul execution.
 Optimized and unoptimized outputs were identical in this run. These are synthetic
 regressions, not representative task-quality or latency measurements.
+The [v0.10.0 release run](eval/results/v0.10.0-matrix.json) repeats the 13 cases
+with the same maximum relative RMSE.
 
 ```bash
 cargo test --test matrix_calibration

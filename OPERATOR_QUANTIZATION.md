@@ -89,8 +89,8 @@ Old constructors still use axis 0; existing per-tensor constructors report `None
 
 The CLI/Python argument lists do not change, but their selection behavior does:
 fewer unrelated tensors may be quantized, and conflicting models now fail rather
-than receiving a guessed axis. This is part of the next pre-1.0 minor release's
-migration, not a republish of v0.9.0.
+than receiving a guessed axis. This migration shipped in v0.10.0;
+v0.9.0 keeps its previous behavior.
 
 ## Validation
 
