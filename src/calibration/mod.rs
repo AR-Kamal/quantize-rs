@@ -14,7 +14,10 @@ pub mod inference;
 #[cfg(feature = "calibration")]
 mod static_quantization;
 #[cfg(feature = "calibration")]
-pub use static_quantization::{quantize_static, quantize_static_matrix};
+pub use static_quantization::{
+    quantize_static, quantize_static_matrix, quantize_static_with_options,
+    StaticQuantizationOptions,
+};
 pub mod methods;
 pub mod stats;
 

@@ -1,9 +1,12 @@
 #![cfg(feature = "calibration")]
 //! Real tract inference and graph serialization; no downloaded model needed.
 use prost::Message;
-use quantize_rs::calibration::methods::CalibrationMethod;
+use quantize_rs::calibration::methods::{ActivationType, CalibrationMethod};
 use quantize_rs::onnx_proto::{self as pb, tensor_proto::DataType};
-use quantize_rs::{quantize_static, CalibrationDataset, OnnxModel, QuantConfig, Quantizer};
+use quantize_rs::{
+    quantize_static, quantize_static_with_options, CalibrationDataset, OnnxModel, QuantConfig,
+    Quantizer, StaticQuantizationOptions,
+};
 
 fn value(name: &str, dims: &[i64]) -> pb::ValueInfoProto {
     pb::ValueInfoProto {
@@ -141,7 +144,7 @@ fn test_real_calibration_changes_activations_not_weights() {
                 .iter()
                 .find(|t| t.name == q.input[2])
                 .unwrap();
-            assert_eq!(zp.data_type, DataType::Int8 as i32);
+            assert_eq!(zp.data_type, DataType::Uint8 as i32);
             assert!(scale.dims.is_empty());
             scales.push(scale.float_data[0]);
         }
@@ -162,6 +165,53 @@ fn input_scale(path: &std::path::Path) -> f32 {
         .unwrap();
     let scale = graph.initializer.iter().find(|t| t.name == node.input[1]);
     scale.unwrap().float_data[0]
+}
+
+#[test]
+fn test_activation_types_differ_only_in_zero_points() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("source.onnx"), dir.path().join("out.onnx"));
+    std::fs::write(&src, model().encode_to_vec()).unwrap();
+    // Negative-only, positive-only and mixed inputs put the zero point at both ends and between.
+    for (values, zero) in [
+        (vec![-3.0, -1.0, 0.0, -2.0], 255),
+        (vec![3.0, 1.0, 0.0, 2.0], 0),
+        (vec![-1.0, 3.0, 0.0, 2.0], 64),
+    ] {
+        let dataset = CalibrationDataset::from_samples(vec![values], vec![1, 2, 2]).unwrap();
+        let run = |kind| {
+            quantize_static_with_options(
+                src.to_str().unwrap(),
+                dst.to_str().unwrap(),
+                &dataset,
+                QuantConfig::int8().with_calibration(CalibrationMethod::MinMax),
+                StaticQuantizationOptions::default().with_activation_type(kind),
+            )
+            .unwrap();
+            pb::ModelProto::decode(std::fs::read(&dst).unwrap().as_slice())
+                .unwrap()
+                .graph
+                .unwrap()
+        };
+        let (unsigned, signed) = (run(ActivationType::UInt8), run(ActivationType::Int8));
+        assert_eq!(unsigned.node, signed.node);
+        let mut zero_points = Vec::new();
+        for (u, s) in unsigned.initializer.iter().zip(&signed.initializer) {
+            if u.name.starts_with("_quantize_rs_activation_") && u.name.ends_with("_zp") {
+                assert_eq!(u.data_type, DataType::Uint8 as i32);
+                assert_eq!(s.data_type, DataType::Int8 as i32);
+                assert_eq!(
+                    i32::from(u.raw_data[0]),
+                    i32::from(s.raw_data[0] as i8) + 128
+                );
+                zero_points.push(u.raw_data[0]);
+            } else {
+                assert_eq!(u, s);
+            }
+        }
+        assert_eq!(zero_points.len(), 2);
+        assert_eq!(zero_points[0], zero);
+    }
 }
 
 #[test]

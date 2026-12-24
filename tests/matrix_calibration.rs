@@ -141,7 +141,7 @@ fn matrix_axes_and_activation_ranges_come_from_real_inference() {
 }
 
 #[test]
-fn matrix_default_method_is_minmax() {
+fn matrix_defaults_are_minmax_and_signed_activations() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("source.onnx");
     std::fs::write(&src, model(false, false).encode_to_vec()).unwrap();
@@ -155,6 +155,16 @@ fn matrix_default_method_is_minmax() {
     };
     assert_eq!(run(None), run(Some("minmax")));
     assert_ne!(run(None), run(Some("percentile:99.99")));
+    // The Conv default is UINT8; this path keeps signed activations.
+    let graph = pb::ModelProto::decode(run(None).as_slice())
+        .unwrap()
+        .graph
+        .unwrap();
+    assert!(graph
+        .initializer
+        .iter()
+        .filter(|t| t.name.ends_with("_zp"))
+        .all(|t| t.data_type == DataType::Int8 as i32));
 }
 
 #[test]

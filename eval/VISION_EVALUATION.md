@@ -2,13 +2,13 @@
 
 Static Conv calibration measured on three pretrained ImageNet CNNs. It works well on
 ResNet-18, loses a lot of accuracy on MobileNetV2 with `minmax`, and cannot calibrate the
-converted SqueezeNet graph without a workaround. The results led to a new default method,
-`percentile:99.99`. They are bounded to one CPU and runtime and are not general accuracy
+converted SqueezeNet graph without a workaround. The results led to two new defaults:
+the `percentile:99.99` method and UINT8 activations. They are bounded to one CPU and runtime and are not general accuracy
 or speed claims.
 
 ## Method comparison
 
-[Full record](results/vision-cpu.json): v0.10.0 code, 2,000 images, 100 calibration
+[Full record](results/vision-cpu.json): v0.10.0 code with INT8 activations, 2,000 images, 100 calibration
 samples, ONNX Runtime 1.22.1 CPUExecutionProvider, one thread. "Change" is percentage
 points of top-1 against FP32 on the same images, with a 95% interval.
 
@@ -46,6 +46,24 @@ On SqueezeNet the new default is 1.68 points below `minmax` [-2.82, -0.55], so i
 safer default rather than the best method for every model. Timings in this record are
 noisier than in the first run; use the first run for latency.
 
+## Unsigned activations
+
+[Full record](results/vision-uint8-cpu.json): the default method with UINT8 and INT8
+activations on images 1,300 to 3,924, which were not used to compare the two types.
+Both runs above used INT8. Latency is the median of 100 runs.
+
+| Model | FP32 | INT8 activations | UINT8 activations (default) | UINT8 minus INT8, top-1 points |
+|-------|------|------|------|------|
+| ResNet-18 | 75.31%, 33.1 ms | 75.12%, 18.7 ms | 75.09%, **14.3 ms** | -0.04 [-0.17, +0.09] |
+| MobileNetV2 | 78.21%, 10.6 ms | 75.85%, 15.1 ms | 75.85%, 15.7 ms | 0.00 (same predictions) |
+| MobileNetV2, BatchNorm folded | 78.21%, 10.3 ms | 75.73%, 12.3 ms | 76.08%, **9.2 ms** | +0.34 [-0.50, +1.18] |
+| SqueezeNet, Dropout removed | 59.66%, 7.7 ms | 58.59%, 13.4 ms | 58.55%, **5.5 ms** | -0.04 [-0.21, +0.13] |
+
+With INT8, ONNX Runtime ran 14 of 20 ResNet-18, 44 of 54 folded MobileNetV2 and 10 of 26
+SqueezeNet Conv nodes on integers. With UINT8 it ran all of them. MobileNetV2 as converted
+already ran all 54 on integers, so it does not get faster; it needs BatchNorm folding.
+This was measured on one x64 CPU with VNNI. Other CPUs, including ARM, were not tested.
+
 ## Findings
 
 - **`minmax` is unsafe for MobileNetV2.** `percentile:99.99` recovers most of the loss,
@@ -61,8 +79,9 @@ noisier than in the first run; use the first run for latency.
 - **Folding BatchNorm into Conv before calibration** recovers part of the `minmax` loss on
   MobileNetV2 and lowers its latency. It shows no accuracy benefit with
   `percentile:99.99`. quantize-rs does not fold; the evaluator uses ONNX Runtime.
-- **Speed depends on the model.** Calibrated ResNet-18 took 43% less time than FP32.
-  MobileNetV2 and SqueezeNet were slower than FP32 in every quantized variant.
+- **Speed depends on the model and activation type.** With INT8 activations only ResNet-18
+  beat FP32. With UINT8, SqueezeNet and folded MobileNetV2 did too. MobileNetV2 as converted
+  is still slower than FP32.
 - **Weight-only INT8 was slower than FP32 on all three models.** Its optimized graphs keep
   one DequantizeLinear per Conv and do not use the NCHWc Conv kernels the FP32 graphs use.
 - **SqueezeNet calibration fails in tract 0.21.** Its Dropout accepts one input, while
@@ -76,7 +95,8 @@ noisier than in the first run; use the first run for latency.
 - Data: [Imagenette 320px](https://github.com/fastai/imagenette), pinned by SHA-256.
   Calibration samples come from its train split. Accuracy uses val images 500 to 2,499 of
   a seeded shuffle; the first 500 were used to explore methods and are excluded here. The
-  confirmation uses images 2,500 to 3,924.
+  confirmation uses images 2,500 to 3,924. The activation comparison overlaps both, but
+  only images 500 to 1,299 were used to explore it, and those are excluded.
 - Predictions are scored over all 1,000 classes, but only ten classes are present. Just 68
   of the 2,000 images come from the original ImageNet validation set; the others are ImageNet
   training images, which the models may have seen. Absolute accuracy is therefore not
@@ -91,10 +111,12 @@ python -m pip install numpy onnx onnxruntime psutil pillow
 python eval/validate_models.py            # downloads the three models if missing
 cargo build --locked --release --bin quantize-rs
 python eval/vision_evaluation.py --download --binary target/release/quantize-rs \
-  --first-image 500 --images 2000
+  --methods minmax+int8 percentile:99.99+int8 mse+int8 --first-image 500 --images 2000
 python eval/vision_evaluation.py --binary target/release/quantize-rs \
-  --methods default minmax percentile:99.9 --first-image 2500 --images 1425 --latency-runs 50
+  --methods default+int8 minmax+int8 percentile:99.9+int8 --first-image 2500 --images 1425 --latency-runs 50
+python eval/vision_evaluation.py --binary target/release/quantize-rs \
+  --methods default default+int8 --first-image 1300 --images 2625
 ```
 
-The dataset download is 342 MB and the runs took 15 and 12 minutes on the recorded machine. This is
+The dataset download is 342 MB and each run took 12 to 15 minutes on the recorded machine. This is
 a manual evaluation; CI does not run it and it does not enforce an accuracy gate.

@@ -189,8 +189,9 @@ Methods include `minmax`, `percentile`, `percentile:NN`, `entropy`, and `mse`. A
 and `percentile` (99.9) in the CLI. `minmax` can lose a lot of accuracy on MobileNet-style
 models; see the [vision evaluation](eval/VISION_EVALUATION.md) and compare methods on your model.
 Activation ranges come from real inference; weight ranges come from the weights.
-The `symmetric` setting applies to weights. Activations use scalar asymmetric
-INT8 parameters. Missing data and unsupported layouts return errors.
+The `symmetric` setting applies to weights. Activations use scalar asymmetric UINT8
+parameters; `--activation-type int8` (Python: `activation_type="int8"`) restores the signed
+activations written by 0.10.0. Missing data and unsupported layouts return errors.
 
 The **0.10 calibration behavior differs from 0.9**: it inserts activation QDQ and
 requires representative data. See [the calibration contract and migration](CALIBRATION.md).

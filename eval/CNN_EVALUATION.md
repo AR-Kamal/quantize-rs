@@ -10,6 +10,7 @@ support correctness on this task, not a general speed or production-readiness cl
 The complete machine-readable record, including hashes, environment, timestamp,
 memory baselines and optimized operator counts, is [results/mnist-cpu.json](results/mnist-cpu.json).
 This is the completed run after this task's Rust compilation stopped.
+Both runs on this page used INT8 activations; Conv calibration has since moved to UINT8.
 
 | Variant | Correct / 10,000 | Top-1 accuracy | Model bytes | Median latency | p95 latency | Peak process RSS |
 |---------|------------------|----------------|-------------|----------------|-------------|------------------|

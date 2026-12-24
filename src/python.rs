@@ -10,7 +10,10 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 #[cfg(feature = "calibration")]
-use crate::calibration::{methods::CalibrationMethod, CalibrationDataset};
+use crate::calibration::{
+    methods::{ActivationType, CalibrationMethod},
+    CalibrationDataset,
+};
 use crate::onnx_utils::graph_builder::QdqWeightInput;
 use crate::onnx_utils::{OnnxModel, SaveOptions};
 use crate::quantization::{QuantConfig, Quantizer};
@@ -139,12 +142,14 @@ fn quantize(
 /// num_samples is retained for signature compatibility but unused with data.
 /// sample_shape, when supplied, must match the supplied dataset.
 /// method is minmax, percentile, percentile:NN, entropy or mse.
+/// activation_type is uint8 or int8; weights are always int8.
 #[cfg(feature = "calibration")]
 #[pyfunction]
 #[pyo3(signature = (
     input_path, output_path, calibration_data=None, bits=8, per_channel=false,
     method="percentile:99.99", num_samples=100, sample_shape=None, native_int4=false,
     symmetric=false, excluded_layers=None, min_elements=0, layer_bits=None,
+    activation_type="uint8",
 ))]
 #[allow(clippy::too_many_arguments)]
 fn quantize_with_calibration(
@@ -162,6 +167,7 @@ fn quantize_with_calibration(
     excluded_layers: Option<Vec<String>>,
     min_elements: usize,
     layer_bits: Option<std::collections::HashMap<String, u8>>,
+    activation_type: &str,
 ) -> PyResult<()> {
     let _ = num_samples;
     let layer_bits = layer_bits.unwrap_or_default();
@@ -170,6 +176,9 @@ fn quantize_with_calibration(
     }
     let data_path = calibration_data.ok_or_else(|| PyValueError::new_err("representative calibration_data (.npy) is required; random calibration has been removed"))?;
     let method: CalibrationMethod = method
+        .parse()
+        .map_err(|e| PyValueError::new_err(format!("{e}")))?;
+    let activation_type: ActivationType = activation_type
         .parse()
         .map_err(|e| PyValueError::new_err(format!("{e}")))?;
     py.allow_threads(|| -> PyResult<()> {
@@ -192,7 +201,9 @@ fn quantize_with_calibration(
             min_elements,
             layer_bits,
         };
-        crate::quantize_static(input_path, output_path, &dataset, config)
+        let options =
+            crate::StaticQuantizationOptions::default().with_activation_type(activation_type);
+        crate::quantize_static_with_options(input_path, output_path, &dataset, config, options)
             .map_err(|e| PyRuntimeError::new_err(format!("{e}")))
     })
 }
