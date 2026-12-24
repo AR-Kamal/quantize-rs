@@ -7,17 +7,37 @@ use crate::{OnnxModel, QuantConfig, QuantizeError, Quantizer};
 /// Options for [`quantize_static_with_options`] beyond [`QuantConfig`].
 ///
 /// Construct with `StaticQuantizationOptions::default()` and the `with_*` methods.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct StaticQuantizationOptions {
     /// Integer type of the activation QDQ pairs. Defaults to UINT8.
     pub activation_type: ActivationType,
+    /// Merge BatchNormalization into the selected Conv nodes. Defaults to `true`.
+    ///
+    /// Only applies when [`QuantConfig::per_channel`] is set. Merging scales each weight
+    /// channel separately, which can ruin accuracy when all channels share one scale.
+    pub fold_batch_norm: bool,
+}
+
+impl Default for StaticQuantizationOptions {
+    fn default() -> Self {
+        Self {
+            activation_type: ActivationType::default(),
+            fold_batch_norm: true,
+        }
+    }
 }
 
 impl StaticQuantizationOptions {
     /// Set the integer type of quantized activations.
     pub fn with_activation_type(mut self, activation_type: ActivationType) -> Self {
         self.activation_type = activation_type;
+        self
+    }
+
+    /// Enable or disable merging BatchNormalization into per-channel Conv weights.
+    pub fn with_fold_batch_norm(mut self, enabled: bool) -> Self {
+        self.fold_batch_norm = enabled;
         self
     }
 }
@@ -32,7 +52,8 @@ impl StaticQuantizationOptions {
 /// the quantized output of a selected upstream Conv. Activation ranges use the
 /// 99.99th percentile unless `config.calibration_method` is set.
 ///
-/// Weights use their own ranges. Activation parameters are computed from
+/// With per-channel weights, BatchNormalization that directly follows a selected Conv is
+/// merged into it. Weights use their own ranges. Activation parameters are computed from
 /// tensor-name-keyed statistics and saved as QuantizeLinear/DequantizeLinear
 /// pairs. Input and output tensor names are preserved. Speed depends on the
 /// deployment runtime and is not guaranteed.
@@ -59,7 +80,7 @@ pub fn quantize_static_with_options(
     config: QuantConfig,
     options: StaticQuantizationOptions,
 ) -> Result<()> {
-    let model = OnnxModel::load(input_path)?;
+    let mut model = OnnxModel::load(input_path)?;
     let shape = model.calibration_sample_shape()?;
     let elements = shape
         .iter()
@@ -83,7 +104,13 @@ pub fn quantize_static_with_options(
     // Validate method values even when callers construct the enum directly.
     let method = config.calibration_method.unwrap_or_default();
     let _: super::methods::CalibrationMethod = method.to_string().parse()?;
-    let (weights, edges) = model.calibration_plan(&config)?;
+    let (mut weights, mut edges) = model.calibration_plan(&config)?;
+    if options.fold_batch_norm && config.per_channel {
+        let selected = weights.iter().map(|w| w.name.clone()).collect();
+        if model.fold_batch_norm(&selected) > 0 {
+            (weights, edges) = model.calibration_plan(&config)?;
+        }
+    }
     let outputs = Quantizer::new(config).quantize_weights(&weights)?;
     if outputs
         .iter()
@@ -94,6 +121,8 @@ pub fn quantize_static_with_options(
         });
     }
     let weights: Vec<_> = outputs.into_iter().map(|o| o.qdq).collect();
+    // Inference uses the source file. Merging keeps the names and values of all
+    // remaining tensors, so the statistics apply to the merged model.
     let mut estimator = ActivationEstimator::for_tensors(model, input_path, &edges)?;
     estimator.calibrate_quiet(dataset)?;
     let stats = estimator

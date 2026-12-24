@@ -44,6 +44,8 @@ CLASSES = {"n01440764": 0, "n02102040": 217, "n02979186": 482, "n03000684": 491,
 SEED = 2026
 # tract 0.21 rejects opset 13 Dropout with a ratio input, so this graph cannot be calibrated.
 KNOWN_FAILURES = {("squeezenet", "original"): "Dropout"}
+# Suffixes accepted after a method name, such as "default+int8+unmerged".
+SUFFIXES = {"int8": ["--activation-type", "int8"], "unmerged": ["--no-fold-batch-norm"]}
 # name: (file, sha256, preprocessing)
 MODELS = {
     "resnet18": ("resnet18-v1-7.onnx", "4e8f8653e7a2222b3904cc3fe8e304cd8b339ce1d05fd24688162f86fb6df52c", "torch"),
@@ -179,7 +181,8 @@ def main():
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=Path("target/vision-evaluation"))
     parser.add_argument("--models", nargs="+", choices=MODELS, default=list(MODELS))
-    parser.add_argument("--methods", nargs="+", default=["minmax", "percentile:99.99", "mse"], help='calibration methods to compare; "default" omits --method, a "+int8" suffix sets the activation type')
+    parser.add_argument("--skip-folded", action="store_true", help="evaluate only the graphs as converted")
+    parser.add_argument("--methods", nargs="+", default=["minmax", "percentile:99.99", "mse"], help='calibration methods to compare; "default" omits --method, suffixes "+int8" and "+unmerged" select INT8 activations and keep BatchNormalization')
     parser.add_argument("--images", type=int, default=0, help="number of val images; 0 means all")
     parser.add_argument("--first-image", type=int, default=0, help="skip this many val images")
     parser.add_argument("--calibration-samples", type=int, default=100)
@@ -216,6 +219,8 @@ def main():
         fold(graphs["original"], graphs["folded"])
         built = []
         for graph, fp32 in graphs.items():
+            if graph == "folded" and args.skip_folded:
+                continue
             check_same_outputs(source, fp32, images[:20])
             built.append((graph, "fp32", fp32))
             proto = onnx.load(fp32).graph
@@ -228,9 +233,9 @@ def main():
             for method in args.methods:
                 path = work / f"{name}-{graph}-{method.replace(':', '_')}.onnx"
                 try:
-                    base, _, kind = method.partition("+")
+                    base, *extra = method.split("+")
                     choice = [] if base == "default" else ["--method", base]
-                    choice += ["--activation-type", kind] if kind else []
+                    choice += [flag for e in extra for flag in SUFFIXES[e]]
                     command([binary, "calibrate", fp32, "-o", path, "--data", samples, *choice, *flags])
                 except RuntimeError as error:
                     if KNOWN_FAILURES.get((name, graph), "\0") not in str(error):

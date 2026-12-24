@@ -23,10 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   18.7 ms and SqueezeNet 5.5 ms instead of 13.4 ms, with no measurable accuracy difference.
   Use `--activation-type int8` or `activation_type="int8"` for the old output. Matrix
   calibration still writes INT8. See [activation type](CALIBRATION.md#activation-type).
+- **Behavioral change:** with `--per-channel`, static Conv calibration merges
+  BatchNormalization into the preceding Conv when that is exact. On the tested CPU,
+  MobileNetV2 took 8.6 ms instead of 14.1 ms (FP32 9.9 ms) with no measurable accuracy
+  difference. It is skipped for per-tensor weights, where it can ruin accuracy. Use
+  `--no-fold-batch-norm` or `fold_batch_norm=False` to keep the nodes. `validate` and
+  `benchmark` account for merged nodes. See [BatchNormalization](CALIBRATION.md#batchnormalization).
 - Documented that `mse` and `entropy` choose between five fixed percentiles.
 
 ### Added
 
+- `--no-fold-batch-norm` (CLI) and `fold_batch_norm` (Python).
 - `--activation-type` (CLI), `activation_type` (Python), and `quantize_static_with_options`,
   `StaticQuantizationOptions` and `ActivationType` (Rust).
 - Vision model evaluation (`eval/vision_evaluation.py`) for ResNet-18, MobileNetV2 and

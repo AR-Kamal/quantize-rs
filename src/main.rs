@@ -300,6 +300,10 @@ enum Commands {
         #[arg(long, default_value = "uint8", value_parser = ["uint8", "int8"])]
         activation_type: String,
 
+        /// Keep BatchNormalization nodes; by default --per-channel merges them into Conv.
+        #[arg(long)]
+        no_fold_batch_norm: bool,
+
         /// Layer names to exclude from quantization (may be specified multiple times).
         #[arg(long = "exclude", value_name = "LAYER")]
         excluded_layers: Vec<String>,
@@ -457,6 +461,7 @@ fn main() -> Result<()> {
             per_channel,
             method,
             activation_type,
+            no_fold_batch_norm,
             excluded_layers,
             min_elements,
             layer_bits,
@@ -472,6 +477,7 @@ fn main() -> Result<()> {
                 per_channel,
                 &method,
                 &activation_type,
+                !no_fold_batch_norm,
                 &excluded_layers,
                 min_elements,
                 &layer_bits_map,

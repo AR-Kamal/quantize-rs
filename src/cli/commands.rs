@@ -326,8 +326,9 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
     // the expected post-transform shape, not the pre-transform shape.
     let num_dq_nodes = quantized_model.count_nodes_by_op("DequantizeLinear");
     let num_q_nodes = quantized_model.count_nodes_by_op("QuantizeLinear");
+    let merged = merged_batch_norms(&original_model, &quantized_model);
     let expected_quantized_nodes = if is_qdq {
-        original_info.num_nodes + num_dq_nodes + num_q_nodes
+        (original_info.num_nodes + num_dq_nodes + num_q_nodes).saturating_sub(merged)
     } else {
         original_info.num_nodes
     };
@@ -335,7 +336,7 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
         original_info
             .inputs
             .len()
-            .saturating_sub(quantized_weight_info.len())
+            .saturating_sub(quantized_weight_info.len() + BATCH_NORM_PARAMETERS * merged)
     } else {
         original_info.inputs.len()
     };
@@ -447,6 +448,15 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
     Ok(())
 }
 
+/// scale, B, mean and variance, which older models also list as graph inputs.
+const BATCH_NORM_PARAMETERS: usize = 4;
+
+/// BatchNormalization nodes that calibration merged into Conv.
+fn merged_batch_norms(original: &OnnxModel, quantized: &OnnxModel) -> usize {
+    let count = |m: &OnnxModel| m.count_nodes_by_op("BatchNormalization");
+    count(original).saturating_sub(count(quantized))
+}
+
 #[cfg(feature = "calibration")]
 #[allow(clippy::too_many_arguments)]
 pub fn calibrate(
@@ -457,6 +467,7 @@ pub fn calibrate(
     per_channel: bool,
     method_str: &str,
     activation_type: &str,
+    fold_batch_norm: bool,
     excluded_layers: &[String],
     min_elements: usize,
     layer_bits: &std::collections::HashMap<String, u8>,
@@ -468,7 +479,8 @@ pub fn calibrate(
     }
     let method: CalibrationMethod = method_str.parse()?;
     let options = quantize_rs::StaticQuantizationOptions::default()
-        .with_activation_type(activation_type.parse()?);
+        .with_activation_type(activation_type.parse()?)
+        .with_fold_batch_norm(fold_batch_norm);
     let dataset = if data_path.ends_with(".npy") {
         CalibrationDataset::from_numpy(data_path)?
     } else if data_path.ends_with(".safetensors") {
@@ -606,14 +618,19 @@ pub fn validate(
     let is_qdq = !quantized_weight_info.is_empty();
     let num_dq_nodes = quantized_model.count_nodes_by_op("DequantizeLinear");
     let num_q_nodes = quantized_model.count_nodes_by_op("QuantizeLinear");
+    let merged = merged_batch_norms(&original_model, &quantized_model);
 
     if is_qdq {
-        let expected_nodes = original_info.num_nodes + num_dq_nodes + num_q_nodes;
+        let expected_nodes =
+            (original_info.num_nodes + num_dq_nodes + num_q_nodes).saturating_sub(merged);
+        if merged > 0 {
+            phuman!("  {merged} BatchNormalization nodes merged into Conv");
+        }
         if quantized_info.num_nodes == expected_nodes {
             phuman!(
                 "✓ Node count: {} ({} original + {} Q/DQ nodes)",
                 quantized_info.num_nodes,
-                original_info.num_nodes,
+                original_info.num_nodes - merged,
                 num_dq_nodes + num_q_nodes
             );
         } else {
@@ -621,7 +638,7 @@ pub fn validate(
                 "⚠  Node count: {} (expected {} = {} + {} Q/DQ nodes)",
                 quantized_info.num_nodes,
                 expected_nodes,
-                original_info.num_nodes,
+                original_info.num_nodes.saturating_sub(merged),
                 num_dq_nodes + num_q_nodes
             );
         }
@@ -641,7 +658,7 @@ pub fn validate(
         let expected_inputs = original_info
             .inputs
             .len()
-            .saturating_sub(quantized_weight_info.len());
+            .saturating_sub(quantized_weight_info.len() + BATCH_NORM_PARAMETERS * merged);
         if quantized_info.inputs.len() >= expected_inputs {
             phuman!(
                 "✓ Input count: {} (weight inputs removed for QDQ)",

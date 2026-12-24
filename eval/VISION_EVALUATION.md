@@ -2,8 +2,8 @@
 
 Static Conv calibration measured on three pretrained ImageNet CNNs. It works well on
 ResNet-18, loses a lot of accuracy on MobileNetV2 with `minmax`, and cannot calibrate the
-converted SqueezeNet graph without a workaround. The results led to two new defaults:
-the `percentile:99.99` method and UINT8 activations. They are bounded to one CPU and runtime and are not general accuracy
+converted SqueezeNet graph without a workaround. The results led to new defaults: the
+`percentile:99.99` method, UINT8 activations and merging BatchNormalization. They are bounded to one CPU and runtime and are not general accuracy
 or speed claims.
 
 ## Method comparison
@@ -64,6 +64,22 @@ SqueezeNet Conv nodes on integers. With UINT8 it ran all of them. MobileNetV2 as
 already ran all 54 on integers, so it does not get faster; it needs BatchNorm folding.
 This was measured on one x64 CPU with VNNI. Other CPUs, including ARM, were not tested.
 
+## Merging BatchNormalization
+
+[Full record](results/vision-batchnorm-cpu.json): the models as converted, on the same 2,625
+images as the previous section, with the default settings and with `--no-fold-batch-norm`.
+SqueezeNet has no BatchNormalization.
+
+| Model | FP32 | Not merged | Merged (default) | Merged minus not merged, top-1 points |
+|-------|------|------|------|------|
+| ResNet-18 | 75.31%, 33.7 ms | 75.09%, 14.6 ms | 75.24%, 13.9 ms | +0.15 [-0.33, +0.64] |
+| MobileNetV2 | 78.21%, 9.9 ms | 75.85%, 14.1 ms | 76.00%, **8.6 ms** | +0.15 [-1.06, +1.37] |
+
+Both runs use per-channel weights. With per-tensor weights merging is harmful: on 800 images
+(500 to 1,299), MobileNetV2 fell from 71.75% to 42.88%, while ResNet-18 went from 74.12% to
+75.38%. quantize-rs therefore merges only per-channel weights. That test used graphs folded
+by ONNX Runtime and is not part of the record.
+
 ## Findings
 
 - **`minmax` is unsafe for MobileNetV2.** `percentile:99.99` recovers most of the loss,
@@ -78,10 +94,11 @@ This was measured on one x64 CPU with VNNI. Other CPUs, including ARM, were not 
   favors channels with large values; that likely explains the loss but was not proven.
 - **Folding BatchNorm into Conv before calibration** recovers part of the `minmax` loss on
   MobileNetV2 and lowers its latency. It shows no accuracy benefit with
-  `percentile:99.99`. quantize-rs does not fold; the evaluator uses ONNX Runtime.
+  `percentile:99.99`. "BatchNorm folded" rows were folded by ONNX Runtime before calibration;
+  quantize-rs has since gained its own merge.
 - **Speed depends on the model and activation type.** With INT8 activations only ResNet-18
-  beat FP32. With UINT8, SqueezeNet and folded MobileNetV2 did too. MobileNetV2 as converted
-  is still slower than FP32.
+  beat FP32. With UINT8, SqueezeNet did too, and with merged BatchNormalization so did
+  MobileNetV2.
 - **Weight-only INT8 was slower than FP32 on all three models.** Its optimized graphs keep
   one DequantizeLinear per Conv and do not use the NCHWc Conv kernels the FP32 graphs use.
 - **SqueezeNet calibration fails in tract 0.21.** Its Dropout accepts one input, while
@@ -111,12 +128,16 @@ python -m pip install numpy onnx onnxruntime psutil pillow
 python eval/validate_models.py            # downloads the three models if missing
 cargo build --locked --release --bin quantize-rs
 python eval/vision_evaluation.py --download --binary target/release/quantize-rs \
-  --methods minmax+int8 percentile:99.99+int8 mse+int8 --first-image 500 --images 2000
+  --methods minmax+int8+unmerged percentile:99.99+int8+unmerged mse+int8+unmerged --first-image 500 --images 2000
 python eval/vision_evaluation.py --binary target/release/quantize-rs \
-  --methods default+int8 minmax+int8 percentile:99.9+int8 --first-image 2500 --images 1425 --latency-runs 50
+  --methods default+int8+unmerged minmax+int8+unmerged percentile:99.9+int8+unmerged \
+  --first-image 2500 --images 1425 --latency-runs 50
 python eval/vision_evaluation.py --binary target/release/quantize-rs \
-  --methods default default+int8 --first-image 1300 --images 2625
+  --methods default+unmerged default+int8+unmerged --first-image 1300 --images 2625
+python eval/vision_evaluation.py --binary target/release/quantize-rs \
+  --models resnet18 mobilenetv2 --skip-folded --methods default default+unmerged \
+  --first-image 1300 --images 2625
 ```
 
-The dataset download is 342 MB and each run took 12 to 15 minutes on the recorded machine. This is
+The dataset download is 342 MB and the runs took 7 to 15 minutes each on the recorded machine. This is
 a manual evaluation; CI does not run it and it does not enforce an accuracy gate.
