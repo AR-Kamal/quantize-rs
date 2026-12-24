@@ -73,7 +73,7 @@ Indirect weights through Reshape/Transpose are skipped. See
 ```python
 quantize_with_calibration(
     input_path, output_path, calibration_data=None, bits=8, per_channel=False,
-    method="minmax", num_samples=100, sample_shape=None, native_int4=False,
+    method="percentile:99.99", num_samples=100, sample_shape=None, native_int4=False,
     symmetric=False, excluded_layers=None, min_elements=0, layer_bits=None,
 )
 ```
@@ -83,7 +83,7 @@ import quantize_rs
 
 quantize_rs.quantize_with_calibration(
     "model.onnx", "calibrated.onnx", calibration_data="samples.npy",
-    per_channel=True, symmetric=True, method="minmax",
+    per_channel=True, symmetric=True,
     excluded_layers=["sensitive.weight"], min_elements=16,
     layer_bits={"conv.weight": 8},
 )
@@ -98,7 +98,7 @@ their own ranges. Other operators remain floating point.
 | `calibration_data` | Required representative FP32 `.npy` data shaped `[samples,C,H,W]` |
 | `bits` | Must be 8 |
 | `per_channel`, `symmetric` | Weight settings; activations use scalar asymmetric INT8 parameters |
-| `method` | `minmax`, `percentile`, `percentile:NN`, `entropy`, or `mse` |
+| `method` | `percentile:99.99` (default; `minmax` in 0.10.0), `minmax`, `percentile` (99.9), `percentile:NN`, `entropy`, or `mse` |
 | `excluded_layers` | Conv initializer names to exclude |
 | `min_elements` | Skip smaller Conv weights |
 | `layer_bits` | Conv initializer overrides; only 8 supported |

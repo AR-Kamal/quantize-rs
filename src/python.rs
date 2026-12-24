@@ -138,11 +138,12 @@ fn quantize(
 /// only 8 in this path. INT4/native_int4 and random calibration are rejected.
 /// num_samples is retained for signature compatibility but unused with data.
 /// sample_shape, when supplied, must match the supplied dataset.
+/// method is minmax, percentile, percentile:NN, entropy or mse.
 #[cfg(feature = "calibration")]
 #[pyfunction]
 #[pyo3(signature = (
     input_path, output_path, calibration_data=None, bits=8, per_channel=false,
-    method="minmax", num_samples=100, sample_shape=None, native_int4=false,
+    method="percentile:99.99", num_samples=100, sample_shape=None, native_int4=false,
     symmetric=false, excluded_layers=None, min_elements=0, layer_bits=None,
 ))]
 #[allow(clippy::too_many_arguments)]

@@ -141,6 +141,23 @@ fn matrix_axes_and_activation_ranges_come_from_real_inference() {
 }
 
 #[test]
+fn matrix_default_method_is_minmax() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("source.onnx");
+    std::fs::write(&src, model(false, false).encode_to_vec()).unwrap();
+    let run = |method: Option<&str>| {
+        let dst = dir.path().join("output.onnx");
+        let mut cfg = config();
+        cfg.calibration_method = method.map(|m| m.parse().unwrap());
+        quantize_static_matrix(src.to_str().unwrap(), dst.to_str().unwrap(), &data(1.), cfg)
+            .unwrap();
+        std::fs::read(dst).unwrap()
+    };
+    assert_eq!(run(None), run(Some("minmax")));
+    assert_ne!(run(None), run(Some("percentile:99.99")));
+}
+
+#[test]
 fn compatible_shared_weights_and_inputs_reuse_qdq() {
     let mut source = model(false, false);
     let g = source.graph.as_mut().unwrap();

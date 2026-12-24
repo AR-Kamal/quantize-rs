@@ -7,21 +7,31 @@ use std::str::FromStr;
 ///
 /// Marked `#[non_exhaustive]` so future calibration methods can be added
 /// without a breaking change.
-#[derive(Debug, Clone, Copy, Default)]
+///
+/// The default is `Percentile(99.99)`: a few extreme activations no longer widen
+/// the range for every other value. `quantize_static_matrix` uses `MinMax` instead
+/// when no method is configured.
+#[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub enum CalibrationMethod {
-    /// Use the full observed min/max range (default).
-    #[default]
+    /// Use the full observed min/max range.
     MinMax,
 
-    /// Clip outliers at the given percentile (e.g. 99.9).
+    /// Clip outliers at the given percentile, on both sides (e.g. 99.99).
     Percentile(f32),
 
     /// Minimize KL divergence between the original and quantized distributions.
     Entropy,
 
-    /// Minimize mean squared error between original and dequantized values.
+    /// Use the percentile range (99, 99.5, 99.9, 99.95 or 99.99) with the lowest
+    /// estimated mean squared error. The full range is not a candidate.
     MSE,
+}
+
+impl Default for CalibrationMethod {
+    fn default() -> Self {
+        CalibrationMethod::Percentile(99.99)
+    }
 }
 
 impl fmt::Display for CalibrationMethod {
@@ -98,6 +108,11 @@ mod tests {
         // "percentile" with no value falls back to 99.9 for back-compat.
         let m: CalibrationMethod = "percentile".parse().unwrap();
         assert!(matches!(m, CalibrationMethod::Percentile(p) if (p - 99.9).abs() < 1e-6));
+    }
+
+    #[test]
+    fn test_default_method_is_percentile_99_99() {
+        assert_eq!(CalibrationMethod::default().to_string(), "percentile:99.99");
     }
 
     #[test]
