@@ -19,7 +19,7 @@ fn main() -> anyhow::Result<()> {
     }
     let dataset = CalibrationDataset::from_numpy(data)?;
     let config = QuantConfig::int8()
-        .with_per_channel(args.iter().any(|a| a == "--per-channel"))
+        .with_per_channel(!args.iter().any(|a| a == "--per-tensor"))
         .with_symmetric(true);
     quantize_static(&model, &output, &dataset, config)?;
     println!("Saved {output}. Compare output accuracy and latency on your deployment runtime.");

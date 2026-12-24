@@ -43,7 +43,7 @@ CLASSES = {"n01440764": 0, "n02102040": 217, "n02979186": 482, "n03000684": 491,
            "n03394916": 566, "n03417042": 569, "n03425413": 571, "n03445777": 574, "n03888257": 701}
 SEED = 2026
 # Suffixes accepted after a method name, such as "default+int8+unmerged".
-SUFFIXES = {"int8": ["--activation-type", "int8"], "unmerged": ["--no-fold-batch-norm"], "pertensor": []}
+SUFFIXES = {"int8": ["--activation-type", "int8"], "unmerged": ["--no-fold-batch-norm"], "pertensor": ["--per-tensor"]}
 PER_CHANNEL = ["--per-channel", "--symmetric"]
 # name: (file, sha256, preprocessing)
 MODELS = {
@@ -181,7 +181,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=Path("target/vision-evaluation"))
     parser.add_argument("--models", nargs="+", choices=MODELS, default=list(MODELS))
     parser.add_argument("--skip-folded", action="store_true", help="evaluate only the graphs as converted")
-    parser.add_argument("--methods", nargs="+", default=["minmax", "percentile:99.99", "mse"], help='calibration methods to compare; "default" omits --method, suffixes "+int8", "+unmerged" and "+pertensor" select INT8 activations, keep BatchNormalization and use the default weight settings')
+    parser.add_argument("--methods", nargs="+", default=["minmax", "percentile:99.99", "mse"], help='calibration methods to compare; "default" omits --method, suffixes "+int8", "+unmerged" and "+pertensor" select INT8 activations, keep BatchNormalization and use asymmetric per-tensor weights')
     parser.add_argument("--images", type=int, default=0, help="number of val images; 0 means all")
     parser.add_argument("--first-image", type=int, default=0, help="skip this many val images")
     parser.add_argument("--calibration-samples", type=int, default=100)

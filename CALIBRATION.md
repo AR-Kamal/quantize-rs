@@ -61,7 +61,7 @@ runs before the existing atomic save. Failures do not replace an existing output
 
 ```bash
 quantize-rs calibrate model.onnx --data samples.npy -o calibrated.onnx \
-    --per-channel --symmetric --exclude sensitive.weight
+    --exclude sensitive.weight
 ```
 
 ```python
@@ -69,7 +69,6 @@ import quantize_rs
 
 quantize_rs.quantize_with_calibration(
     "model.onnx", "calibrated.onnx", calibration_data="samples.npy",
-    per_channel=True, symmetric=True,
     excluded_layers=["sensitive.weight"], min_elements=16,
     layer_bits={"conv.weight": 8},
 )
@@ -85,6 +84,20 @@ fn main() -> Result<(), quantize_rs::QuantizeError> {
     Ok(())
 }
 ```
+
+## Weight scales
+
+The CLI and Python use one symmetric scale per Conv output channel. On ResNet-18, MobileNetV2
+and SqueezeNet this was faster than one scale per tensor, and only then did MobileNetV2 beat
+FP32. It is mainly a speed choice: accuracy was not better overall, and SqueezeNet lost 0.76
+points. See the [measurements](eval/VISION_EVALUATION.md#per-channel-and-per-tensor-weights).
+
+`--per-tensor`, or `per_channel=False` in Python, uses one scale per weight tensor, asymmetric
+unless `symmetric` is set. BatchNormalization is then not merged. In Rust, `QuantConfig` is
+shared with weight-only quantization and stays per-tensor unless you call
+`with_per_channel(true)`, as in the example above.
+
+**Changed after 0.10.0:** the CLI and Python defaults were asymmetric per-tensor weights.
 
 ## Choosing a method
 
@@ -134,7 +147,7 @@ A pair is left as it is when merging would not be exact: the Conv output has ano
 consumer or is a model output, the Conv weight is shared, the node is in training mode, or
 its parameters are not FP32 initializers. Excluded Conv nodes are not merged.
 
-Merging is skipped without `--per-channel`. It scales each weight channel separately, and
+Merging is skipped with per-tensor weights. It scales each weight channel separately, and
 one shared scale then fits poorly: in a test on 800 images, MobileNetV2 with per-tensor
 weights fell from 71.75% to 42.88% top-1 when merged.
 
@@ -181,7 +194,8 @@ collisions, graph connectivity and rejection behavior.
 `eval/calibration_smoke_test.py` checks a two-Conv graph in ONNX Runtime with and
 without graph optimizations. It uses held-out synthetic inputs from the calibration
 distribution and bounds relative output RMSE to 5% for all four range methods.
-It also checks that the CLI and Python defaults match `percentile:99.99`.
+It also checks that the CLI and Python defaults match `percentile:99.99` with per-channel
+weights, and that every weight setting runs.
 It also checks CLI validation/benchmark reports and, with `--python`, the actual
 installed Python extension's selection controls and errors.
 

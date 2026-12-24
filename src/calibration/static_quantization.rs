@@ -52,7 +52,9 @@ impl StaticQuantizationOptions {
 /// the quantized output of a selected upstream Conv. Activation ranges use the
 /// 99.99th percentile unless `config.calibration_method` is set.
 ///
-/// Per-channel weights are always symmetric, because ONNX Runtime cannot run integer Conv
+/// `QuantConfig::int8()` uses one scale per weight tensor. `with_per_channel(true)` is
+/// recommended and is the default of the CLI and Python calibration: it ran faster on every
+/// evaluated model. Per-channel weights are always symmetric, because ONNX Runtime cannot run integer Conv
 /// otherwise. With per-channel weights, BatchNormalization that directly follows a selected Conv is
 /// merged into it. Weights use their own ranges. Activation parameters are computed from
 /// tensor-name-keyed statistics and saved as QuantizeLinear/DequantizeLinear

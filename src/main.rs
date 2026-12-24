@@ -288,9 +288,13 @@ enum Commands {
         #[arg(short, long, default_value = "8", value_parser = parse_bits)]
         bits: u8,
 
-        /// Quantize Conv weights per output channel (axis 0).
-        #[arg(long)]
+        /// Use one weight scale per Conv output channel (default; kept for existing scripts).
+        #[arg(long, conflicts_with = "per_tensor")]
         per_channel: bool,
+
+        /// Use one scale per Conv weight tensor; usually slower. Keeps BatchNormalization nodes.
+        #[arg(long)]
+        per_tensor: bool,
 
         /// Activation range: minmax, percentile[:NN] (99.9 if omitted), entropy or mse.
         #[arg(long, default_value = "percentile:99.99", value_parser = parse_calibration_method)]
@@ -300,7 +304,7 @@ enum Commands {
         #[arg(long, default_value = "uint8", value_parser = ["uint8", "int8"])]
         activation_type: String,
 
-        /// Keep BatchNormalization nodes; by default --per-channel merges them into Conv.
+        /// Keep BatchNormalization nodes instead of merging them into Conv.
         #[arg(long)]
         no_fold_batch_norm: bool,
 
@@ -321,7 +325,8 @@ enum Commands {
         #[arg(long = "native-int4")]
         native_int4: bool,
 
-        /// Use symmetric quantization (zero_point == 0).
+        /// Use symmetric weights (zero_point == 0). Only changes --per-tensor; per-channel
+        /// weights are always symmetric.
         #[arg(long = "symmetric")]
         symmetric: bool,
     },
@@ -458,7 +463,8 @@ fn main() -> Result<()> {
             data,
             output,
             bits,
-            per_channel,
+            per_channel: _,
+            per_tensor,
             method,
             activation_type,
             no_fold_batch_norm,
@@ -474,7 +480,7 @@ fn main() -> Result<()> {
                 &data,
                 &output,
                 bits,
-                per_channel,
+                !per_tensor,
                 &method,
                 &activation_type,
                 !no_fold_batch_norm,
@@ -545,6 +551,18 @@ mod tests {
             ]),
             "minmax"
         );
+    }
+
+    #[test]
+    fn calibrate_accepts_only_one_weight_granularity() {
+        let parse = |flags: &[&str]| {
+            let args = ["quantize-rs", "calibrate", "m.onnx", "--data", "d.npy"];
+            Cli::try_parse_from(args.iter().chain(flags))
+        };
+        assert!(parse(&[]).is_ok());
+        assert!(parse(&["--per-channel"]).is_ok());
+        assert!(parse(&["--per-tensor"]).is_ok());
+        assert!(parse(&["--per-channel", "--per-tensor"]).is_err());
     }
 
     #[test]

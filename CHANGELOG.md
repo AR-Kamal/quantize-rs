@@ -23,7 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   18.7 ms and SqueezeNet 5.5 ms instead of 13.4 ms, with no measurable accuracy difference.
   Use `--activation-type int8` or `activation_type="int8"` for the old output. Matrix
   calibration still writes INT8. See [activation type](CALIBRATION.md#activation-type).
-- **Behavioral change:** with `--per-channel`, static Conv calibration merges
+- **Behavioral change:** `calibrate` and Python `quantize_with_calibration` now use symmetric
+  per-channel weights by default instead of asymmetric per-tensor weights. On the tested CPU
+  this was faster on all three evaluated models: MobileNetV2 took 8.4 ms instead of 17.2 ms
+  (FP32 9.7 ms). Accuracy was not better overall, and SqueezeNet lost 0.76 points. Use
+  `--per-tensor` or `per_channel=False` for the old weights. `--per-channel` is still accepted.
+  Rust `QuantConfig` and weight-only quantization are unchanged. See
+  [weight scales](CALIBRATION.md#weight-scales).
+- **Behavioral change:** with per-channel weights, static Conv calibration merges
   BatchNormalization into the preceding Conv when that is exact. On the tested CPU,
   MobileNetV2 took 8.6 ms instead of 14.1 ms (FP32 9.9 ms) with no measurable accuracy
   difference. It is skipped for per-tensor weights, where it can ruin accuracy. Use
@@ -33,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--per-tensor` for the `calibrate` command.
 - `--no-fold-batch-norm` (CLI) and `fold_batch_norm` (Python).
 - `--activation-type` (CLI), `activation_type` (Python), and `quantize_static_with_options`,
   `StaticQuantizationOptions` and `ActivationType` (Rust).
