@@ -179,7 +179,7 @@ def main():
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=Path("target/vision-evaluation"))
     parser.add_argument("--models", nargs="+", choices=MODELS, default=list(MODELS))
-    parser.add_argument("--methods", nargs="+", default=["minmax", "percentile:99.99", "mse"], help='calibration methods to compare; "default" omits --method')
+    parser.add_argument("--methods", nargs="+", default=["minmax", "percentile:99.99", "mse"], help='calibration methods to compare; "default" omits --method, a "+int8" suffix sets the activation type')
     parser.add_argument("--images", type=int, default=0, help="number of val images; 0 means all")
     parser.add_argument("--first-image", type=int, default=0, help="skip this many val images")
     parser.add_argument("--calibration-samples", type=int, default=100)
@@ -228,7 +228,9 @@ def main():
             for method in args.methods:
                 path = work / f"{name}-{graph}-{method.replace(':', '_')}.onnx"
                 try:
-                    choice = [] if method == "default" else ["--method", method]
+                    base, _, kind = method.partition("+")
+                    choice = [] if base == "default" else ["--method", base]
+                    choice += ["--activation-type", kind] if kind else []
                     command([binary, "calibrate", fp32, "-o", path, "--data", samples, *choice, *flags])
                 except RuntimeError as error:
                     if KNOWN_FAILURES.get((name, graph), "\0") not in str(error):

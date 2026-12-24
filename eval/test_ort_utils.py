@@ -13,6 +13,13 @@ from ort_utils import cpu_session_options
 
 class CpuQuantizationPrecisionTests(unittest.TestCase):
     def test_large_dot_product_matches_qdq_reference(self):
+        for activation in (np.int8, np.uint8):
+            with self.subTest(activation=activation.__name__):
+                self.check_large_dot_product(activation)
+
+    def check_large_dot_product(self, activation):
+        low, high = np.iinfo(activation).min, np.iinfo(activation).max
+        zero = low + 127
         # Two unsigned activations times signed weights exceed 32767 in the
         # AVX2 U8S8 kernel's intermediate sum, despite a small final FP32 value.
         graph = helper.make_graph(
@@ -27,10 +34,10 @@ class CpuQuantizationPrecisionTests(unittest.TestCase):
             [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 1, 1, 1])],
             [numpy_helper.from_array(np.array(value, dtype=dtype), name)
              for name, value, dtype in [
-                 ("xs", .01, np.float32), ("xz", -1, np.int8),
+                 ("xs", .01, np.float32), ("xz", zero, activation),
                  ("W", [[[[127]], [[127]]]], np.int8),
                  ("ws", [.01], np.float32), ("wz", [0], np.int8),
-                 ("ys", .05, np.float32), ("yz", -1, np.int8)]]
+                 ("ys", .05, np.float32), ("yz", zero, activation)]]
         )
         model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
         model.ir_version = 8
@@ -54,11 +61,11 @@ class CpuQuantizationPrecisionTests(unittest.TestCase):
                 with self.subTest(input=value):
                     sample = np.full((1, 2, 1, 1), value, np.float32)
                     # Independent QDQ calculation, including clipping and ties-to-even.
-                    quantized = np.clip(np.rint(sample / np.float32(.01)) - 1, -128, 127)
-                    dequantized = (quantized + 1) * np.float32(.01)
+                    quantized = np.clip(np.rint(sample / np.float32(.01)) + zero, low, high)
+                    dequantized = (quantized - zero) * np.float32(.01)
                     convolution = dequantized.sum(axis=1, keepdims=True) * np.float32(1.27)
-                    output_q = np.clip(np.rint(convolution / np.float32(.05)) - 1, -128, 127)
-                    expected = (output_q + 1) * np.float32(.05)
+                    output_q = np.clip(np.rint(convolution / np.float32(.05)) + zero, low, high)
+                    expected = (output_q - zero) * np.float32(.05)
                     for session in (plain, optimized):
                         np.testing.assert_allclose(session.run(None, {"X": sample})[0], expected,
                                                    atol=1e-6, rtol=1e-6)

@@ -89,6 +89,46 @@ impl FromStr for CalibrationMethod {
     }
 }
 
+/// Integer type of quantized Conv activations.
+///
+/// Both types use the same ranges and represent the same real values. ONNX Runtime
+/// on x64 CPUs left many Conv nodes in FP32 with signed activations, so
+/// `UInt8` is the default. `Int8` is what 0.10.0 wrote.
+///
+/// Parses from and displays as `uint8` or `int8`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ActivationType {
+    /// Unsigned 8-bit activations (default).
+    #[default]
+    UInt8,
+    /// Signed 8-bit activations.
+    Int8,
+}
+
+impl std::fmt::Display for ActivationType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ActivationType::UInt8 => "uint8",
+            ActivationType::Int8 => "int8",
+        })
+    }
+}
+
+impl std::str::FromStr for ActivationType {
+    type Err = crate::errors::QuantizeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "uint8" => Ok(ActivationType::UInt8),
+            "int8" => Ok(ActivationType::Int8),
+            _ => Err(crate::errors::QuantizeError::Config {
+                reason: format!("Unknown activation type: '{s}'. Valid: uint8, int8"),
+            }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +148,15 @@ mod tests {
         // "percentile" with no value falls back to 99.9 for back-compat.
         let m: CalibrationMethod = "percentile".parse().unwrap();
         assert!(matches!(m, CalibrationMethod::Percentile(p) if (p - 99.9).abs() < 1e-6));
+    }
+
+    #[test]
+    fn test_activation_type_parsing_and_default() {
+        assert_eq!(ActivationType::default(), ActivationType::UInt8);
+        for kind in [ActivationType::UInt8, ActivationType::Int8] {
+            assert_eq!(kind.to_string().parse::<ActivationType>().unwrap(), kind);
+        }
+        assert!("int4".parse::<ActivationType>().is_err());
     }
 
     #[test]

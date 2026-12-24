@@ -62,6 +62,7 @@ def quantize_with_calibration(
     excluded_layers: Optional[list[str]] = ...,
     min_elements: int = ...,
     layer_bits: Optional[dict[str, int]] = ...,
+    activation_type: str = ...,
 ) -> None:
     """Static INT8 Conv activation QDQ with representative .npy data.
 
@@ -72,6 +73,7 @@ def quantize_with_calibration(
     layer_bits accepts only 8; exclusions match Conv initializer names.
     method (default "percentile:99.99"): "minmax", "percentile" (99.9),
     "percentile:NN", "entropy" or "mse".
+    activation_type: "uint8" (default) or "int8"; weights are always INT8.
     """
     ...
 

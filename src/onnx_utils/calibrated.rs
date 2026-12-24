@@ -3,7 +3,7 @@
 
 use super::{graph_builder::QdqWeightInput, OnnxModel, WeightTensor};
 use crate::calibration::{
-    methods::CalibrationMethod,
+    methods::{ActivationType, CalibrationMethod},
     stats::{calculate_optimal_range_from_stats, ActivationStats},
 };
 use crate::errors::{QuantizeError, Result};
@@ -216,9 +216,10 @@ impl OnnxModel {
         weights: &[QdqWeightInput],
         stats: &HashMap<String, ActivationStats>,
         method: CalibrationMethod,
+        activation_type: ActivationType,
         path: &str,
     ) -> Result<()> {
-        self.save_calibrated_operators(weights, stats, method, path, &["Conv"])
+        self.save_calibrated_operators(weights, stats, method, activation_type, path, &["Conv"])
     }
 
     pub(crate) fn save_calibrated_operators(
@@ -226,6 +227,7 @@ impl OnnxModel {
         weights: &[QdqWeightInput],
         stats: &HashMap<String, ActivationStats>,
         method: CalibrationMethod,
+        activation_type: ActivationType,
         path: &str,
         operators: &[&str],
     ) -> Result<()> {
@@ -295,6 +297,7 @@ impl OnnxModel {
                             &mut graph.initializer,
                             stats,
                             method,
+                            activation_type,
                             &edge,
                             &edge,
                             &dq,
@@ -314,6 +317,7 @@ impl OnnxModel {
                     &mut graph.initializer,
                     stats,
                     method,
+                    activation_type,
                     &edge,
                     &names[2],
                     &edge,
@@ -353,6 +357,7 @@ fn append_qdq(
     tensors: &mut Vec<TensorProto>,
     stats: &HashMap<String, ActivationStats>,
     method: CalibrationMethod,
+    activation_type: ActivationType,
     edge: &str,
     input: &str,
     output: &str,
@@ -385,10 +390,18 @@ fn append_qdq(
         float_data: vec![params.scale()],
         ..Default::default()
     });
+    // Both types represent the same real values; UINT8 only shifts the integers by 128.
+    let (data_type, zero_point) = match activation_type {
+        ActivationType::UInt8 => (
+            tensor_proto::DataType::Uint8,
+            (i16::from(params.zero_point()) + 128) as u8,
+        ),
+        ActivationType::Int8 => (tensor_proto::DataType::Int8, params.zero_point() as u8),
+    };
     tensors.push(TensorProto {
         name: names[1].clone(),
-        data_type: tensor_proto::DataType::Int8 as i32,
-        raw_data: vec![params.zero_point() as u8],
+        data_type: data_type as i32,
+        raw_data: vec![zero_point],
         ..Default::default()
     });
     nodes.push(NodeProto {

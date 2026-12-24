@@ -75,6 +75,7 @@ quantize_with_calibration(
     input_path, output_path, calibration_data=None, bits=8, per_channel=False,
     method="percentile:99.99", num_samples=100, sample_shape=None, native_int4=False,
     symmetric=False, excluded_layers=None, min_elements=0, layer_bits=None,
+    activation_type="uint8",
 )
 ```
 
@@ -97,11 +98,12 @@ their own ranges. Other operators remain floating point.
 |-----------|---------|
 | `calibration_data` | Required representative FP32 `.npy` data shaped `[samples,C,H,W]` |
 | `bits` | Must be 8 |
-| `per_channel`, `symmetric` | Weight settings; activations use scalar asymmetric INT8 parameters |
+| `per_channel`, `symmetric` | Weight settings; activations use scalar asymmetric 8-bit parameters |
 | `method` | `percentile:99.99` (default; `minmax` in 0.10.0), `minmax`, `percentile` (99.9), `percentile:NN`, `entropy`, or `mse` |
 | `excluded_layers` | Conv initializer names to exclude |
 | `min_elements` | Skip smaller Conv weights |
 | `layer_bits` | Conv initializer overrides; only 8 supported |
+| `activation_type` | `uint8` (default) or `int8` (0.10.0 behavior). Weights are always INT8 |
 | `native_int4` | Must be False; use `quantize` for INT4 |
 | `num_samples` | Legacy argument retained for compatibility; unused with data |
 | `sample_shape` | Optional assertion that the supplied dataset has this sample shape |

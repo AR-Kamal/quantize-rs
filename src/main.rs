@@ -296,6 +296,10 @@ enum Commands {
         #[arg(long, default_value = "percentile:99.99", value_parser = parse_calibration_method)]
         method: String,
 
+        /// Integer type of activations; uint8 is usually faster on x64 CPUs.
+        #[arg(long, default_value = "uint8", value_parser = ["uint8", "int8"])]
+        activation_type: String,
+
         /// Layer names to exclude from quantization (may be specified multiple times).
         #[arg(long = "exclude", value_name = "LAYER")]
         excluded_layers: Vec<String>,
@@ -452,6 +456,7 @@ fn main() -> Result<()> {
             bits,
             per_channel,
             method,
+            activation_type,
             excluded_layers,
             min_elements,
             layer_bits,
@@ -466,6 +471,7 @@ fn main() -> Result<()> {
                 bits,
                 per_channel,
                 &method,
+                &activation_type,
                 &excluded_layers,
                 min_elements,
                 &layer_bits_map,
@@ -515,6 +521,14 @@ mod tests {
             method(&["quantize-rs", "calibrate", "m.onnx", "--data", "d.npy"]),
             quantize_rs::calibration::methods::CalibrationMethod::default().to_string()
         );
+        assert!(matches!(
+            Cli::try_parse_from(["quantize-rs", "calibrate", "m.onnx", "--data", "d.npy"])
+                .unwrap()
+                .command,
+            Commands::Calibrate { activation_type, .. }
+                if activation_type
+                    == quantize_rs::calibration::methods::ActivationType::default().to_string()
+        ));
         assert_eq!(
             method(&[
                 "quantize-rs",

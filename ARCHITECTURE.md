@@ -66,16 +66,16 @@ before optimization; output-slot order preserves the correspondence after
 optimization. Node names and initializer names are never used to match activation
 statistics to weights. Standalone `ActivationEstimator` also reports tensor names.
 
-Each selected Conv input receives scalar INT8 QDQ, shared by selected consumers
+Each selected Conv input receives scalar UINT8 QDQ (INT8 on request), shared by selected consumers
 of that edge. A selected upstream Conv output already has QDQ and is reused.
 Conv outputs are renamed internally and restored by DQ, preserving original
 public output names and downstream references. Q/DQ nodes are inserted in
 execution order. Generated activation names avoid existing graph names and
-planned weight-QDQ names. Activation zero-point initializers have INT8 dtype;
+planned weight-QDQ names. Activation zero-point initializers have UINT8 or INT8 dtype;
 scales have FP32 dtype, and ranges include zero.
 
 The `symmetric` and `per_channel` flags affect weights only. Activations use
-per-tensor asymmetric INT8. Other operators are left floating point. Excluded
+per-tensor asymmetric 8-bit parameters. Other operators are left floating point. Excluded
 layers can consume a quantized output from a selected upstream Conv; exclusion
 means no local quantization is inserted for that Conv.
 

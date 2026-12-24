@@ -456,6 +456,7 @@ pub fn calibrate(
     bits: u8,
     per_channel: bool,
     method_str: &str,
+    activation_type: &str,
     excluded_layers: &[String],
     min_elements: usize,
     layer_bits: &std::collections::HashMap<String, u8>,
@@ -466,6 +467,8 @@ pub fn calibrate(
         anyhow::bail!("static activation quantization supports INT8 only; use quantize for INT4 or mixed precision");
     }
     let method: CalibrationMethod = method_str.parse()?;
+    let options = quantize_rs::StaticQuantizationOptions::default()
+        .with_activation_type(activation_type.parse()?);
     let dataset = if data_path.ends_with(".npy") {
         CalibrationDataset::from_numpy(data_path)?
     } else if data_path.ends_with(".safetensors") {
@@ -493,7 +496,7 @@ pub fn calibrate(
         "Calibrating INT8 Conv activations from {} samples...",
         dataset.len()
     );
-    quantize_rs::quantize_static(input_path, output_path, &dataset, config)?;
+    quantize_rs::quantize_static_with_options(input_path, output_path, &dataset, config, options)?;
     let report = OnnxModel::load(output_path)?.validate_connectivity();
     if !report.valid {
         anyhow::bail!("saved model has invalid connectivity: {}", report.summary());

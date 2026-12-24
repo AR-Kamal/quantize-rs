@@ -111,6 +111,16 @@ def main():
         run(args.binary, "calibrate", src, "--data", data, "-o", default, "--per-channel", "--symmetric")
         assert default.read_bytes() == (root / "percentile_99.99.onnx").read_bytes()
         assert default.read_bytes() != (root / "minmax.onnx").read_bytes()
+        signed = root / "signed.onnx"
+        run(args.binary, "calibrate", src, "--data", data, "-o", signed, "--per-channel", "--symmetric", "--activation-type", "int8")
+        for path, expected in [(default, TensorProto.UINT8), (signed, TensorProto.INT8)]:
+            check_accuracy(src, path, held_out)
+            graph = onnx.load(path).graph
+            types = {t.name: t.data_type for t in graph.initializer}
+            assert {types[n.input[2]] for n in graph.node if n.op_type == "QuantizeLinear"} == {expected}
+        # Unsigned activations must let ORT run every Conv in this graph on integers.
+        operators = [n.op_type for n in onnx.load(default.with_suffix(".optimized.onnx")).graph.node]
+        assert "Conv" not in operators and operators.count("QLinearConv") == 2, operators
         dst = root / "excluded.onnx"
         run(args.binary, "calibrate", src, "--data", data, "-o", dst, "--exclude", "second.weight", "--method", "minmax")
         g = onnx.load(dst).graph
@@ -128,12 +138,15 @@ def main():
             quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True)
             assert dst.read_bytes() == (root / "percentile_99.99.onnx").read_bytes()
             quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True,
+                                                 activation_type="int8")
+            assert dst.read_bytes() == signed.read_bytes()
+            quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True,
                                                  excluded_layers=["second.weight"], min_elements=1, layer_bits={"first.weight": 8})
             g = onnx.load(dst).graph
             assert any(t.name == "second.weight" for t in g.initializer)
             assert sum(n.op_type == "QuantizeLinear" for n in g.node) == 2
             check_accuracy(src, dst, held_out)
-            for kwargs in [{}, {"calibration_data": str(data), "bits": 4}, {"calibration_data": str(data), "min_elements": 99999},
+            for kwargs in [{}, {"calibration_data": str(data), "activation_type": "int4"}, {"calibration_data": str(data), "bits": 4}, {"calibration_data": str(data), "min_elements": 99999},
                            {"calibration_data": str(data), "layer_bits": {"first.weight": 4}}]:
                 before = dst.read_bytes()
                 try:

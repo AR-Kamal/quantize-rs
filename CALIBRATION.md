@@ -30,8 +30,9 @@ now supports fixed FP32 `[1,K]` inputs through Rust and CLI.
 - ONNX default-domain opset >= 13. Convert older models before calibration.
 - Inline FP32 Conv weights. Weight quantization may be per-tensor or axis-0
   per-channel, symmetric or asymmetric. Other operator weights stay FP32.
-- Scalar asymmetric INT8 activation quantization. Zero is included in each range;
-  zero-point tensors are INT8, not FP32. `symmetric` controls weights only.
+- Scalar asymmetric UINT8 activation quantization, or INT8 on request. Zero is included in
+  each range. `symmetric` controls weights only, and weights are always INT8.
+  See [activation type](#activation-type).
 - MinMax, Percentile, Entropy and MSE activation range estimation. The default is
   `percentile:99.99`. See [choosing a method](#choosing-a-method).
 - Nonempty, finite representative FP32 samples matching the model input without
@@ -97,6 +98,27 @@ Compare at least the default and `minmax` on held-out data for your model.
 (99.9) in the CLI. Pass `minmax` or `percentile:99.9` explicitly to keep earlier results.
 `calibrate-matrix` and `quantize_static_matrix` still default to `minmax`.
 
+## Activation type
+
+Activations are UINT8 by default. The ranges, scales and represented values are the same as
+with INT8; only the stored integers are shifted by 128. ONNX Runtime on x64 left many Conv
+nodes in FP32 with INT8 activations, and ran all of them on integers with UINT8. See the
+[measurements](eval/VISION_EVALUATION.md#unsigned-activations).
+
+**Changed after 0.10.0:** 0.10.0 always wrote INT8 activations. To keep them, use
+`--activation-type int8`, `activation_type="int8"` in Python, or in Rust:
+
+```rust
+use quantize_rs::calibration::methods::ActivationType;
+use quantize_rs::{quantize_static_with_options, StaticQuantizationOptions};
+
+let options = StaticQuantizationOptions::default().with_activation_type(ActivationType::Int8);
+quantize_static_with_options("model.onnx", "calibrated.onnx", &samples, config, options)?;
+```
+
+Only x64 has been measured. Compare both types if you deploy elsewhere or your runtime
+requires signed activations. Matrix calibration still writes INT8.
+
 ## Migration from v0.9
 
 - `Quantizer::with_calibration` is deprecated. Every quantization entry point on
@@ -160,10 +182,10 @@ options.add_session_config_entry("session.x64quantprecision", "1")
 session = ort.InferenceSession("calibrated.onnx", options, providers=["CPUExecutionProvider"])
 ```
 
-On AVX2/AVX512 x64 CPUs without VNNI, ORT can lower signed QDQ to U8S8
+On AVX2/AVX512 x64 CPUs without VNNI, ORT can run either activation type with U8S8
 kernels whose intermediate 16-bit sums saturate. The precision option selects
 overflow-safe U8U8 execution on affected CPUs. Graph optimization remains enabled;
-the exported INT8 model is unchanged. This can cost performance on those CPUs.
+the exported model is unchanged. This can cost performance on those CPUs.
 See ORT's [quantization guidance](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html)
 and [session configuration definition](https://github.com/microsoft/onnxruntime/blob/v1.29.0/include/onnxruntime/core/session/onnxruntime_session_options_config_keys.h).
 

@@ -17,10 +17,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Pass `percentile:99.9` or `minmax` to keep the old behavior. `CalibrationMethod::default()`
   changes accordingly. Matrix calibration keeps `minmax`.
   See [choosing a method](CALIBRATION.md#choosing-a-method).
+- **Behavioral change:** static Conv calibration now writes UINT8 activations instead of
+  INT8. Ranges and represented values are unchanged and weights stay INT8. On the tested x64
+  CPU, ONNX Runtime then ran every Conv on integers: ResNet-18 took 14.3 ms instead of
+  18.7 ms and SqueezeNet 5.5 ms instead of 13.4 ms, with no measurable accuracy difference.
+  Use `--activation-type int8` or `activation_type="int8"` for the old output. Matrix
+  calibration still writes INT8. See [activation type](CALIBRATION.md#activation-type).
 - Documented that `mse` and `entropy` choose between five fixed percentiles.
 
 ### Added
 
+- `--activation-type` (CLI), `activation_type` (Python), and `quantize_static_with_options`,
+  `StaticQuantizationOptions` and `ActivationType` (Rust).
 - Vision model evaluation (`eval/vision_evaluation.py`) for ResNet-18, MobileNetV2 and
   SqueezeNet on Imagenette. See [results and limitations](eval/VISION_EVALUATION.md),
   including the `minmax` accuracy loss on MobileNetV2 that motivated the new default.

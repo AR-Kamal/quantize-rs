@@ -1,14 +1,33 @@
 //! Static INT8 activation quantization for selected Conv layers.
 
-use super::{ActivationEstimator, CalibrationDataset};
+use super::{methods::ActivationType, ActivationEstimator, CalibrationDataset};
 use crate::errors::Result;
 use crate::{OnnxModel, QuantConfig, QuantizeError, Quantizer};
+
+/// Options for [`quantize_static_with_options`] beyond [`QuantConfig`].
+///
+/// Construct with `StaticQuantizationOptions::default()` and the `with_*` methods.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct StaticQuantizationOptions {
+    /// Integer type of the activation QDQ pairs. Defaults to UINT8.
+    pub activation_type: ActivationType,
+}
+
+impl StaticQuantizationOptions {
+    /// Set the integer type of quantized activations.
+    pub fn with_activation_type(mut self, activation_type: ActivationType) -> Self {
+        self.activation_type = activation_type;
+        self
+    }
+}
 
 /// Quantize selected Conv weights and their input/output activation edges.
 ///
 /// Requires an inline FP32 model at opset >= 13, one fixed NCHW input with
-/// batch 1, and representative finite FP32 calibration samples. Only INT8 is
-/// supported. Other operators stay floating point. Exclusions and minimum
+/// batch 1, and representative finite FP32 calibration samples. Only 8-bit
+/// quantization is supported: INT8 weights and UINT8 activations. Use
+/// [`quantize_static_with_options`] for INT8 activations. Other operators stay floating point. Exclusions and minimum
 /// element counts apply to Conv weights; a shared activation can still carry
 /// the quantized output of a selected upstream Conv. Activation ranges use the
 /// 99.99th percentile unless `config.calibration_method` is set.
@@ -22,6 +41,23 @@ pub fn quantize_static(
     output_path: &str,
     dataset: &CalibrationDataset,
     config: QuantConfig,
+) -> Result<()> {
+    quantize_static_with_options(
+        input_path,
+        output_path,
+        dataset,
+        config,
+        StaticQuantizationOptions::default(),
+    )
+}
+
+/// [`quantize_static`] with additional [`StaticQuantizationOptions`].
+pub fn quantize_static_with_options(
+    input_path: &str,
+    output_path: &str,
+    dataset: &CalibrationDataset,
+    config: QuantConfig,
+    options: StaticQuantizationOptions,
 ) -> Result<()> {
     let model = OnnxModel::load(input_path)?;
     let shape = model.calibration_sample_shape()?;
@@ -66,7 +102,13 @@ pub fn quantize_static(
         .map(|(k, v)| (k, v.clone()))
         .collect();
     let mut model = estimator.into_model();
-    model.save_calibrated(&weights, &stats, method, output_path)
+    model.save_calibrated(
+        &weights,
+        &stats,
+        method,
+        options.activation_type,
+        output_path,
+    )
 }
 
 /// Experimental activation QDQ for fixed-input MatMul/Gemm feed-forward graphs.
@@ -127,5 +169,13 @@ pub fn quantize_static_matrix(
         .map(|(k, v)| (k, v.clone()))
         .collect();
     let mut model = estimator.into_model();
-    model.save_calibrated_operators(&weights, &stats, method, output_path, &["MatMul", "Gemm"])
+    // Unsigned activations have not been evaluated for matrix graphs.
+    model.save_calibrated_operators(
+        &weights,
+        &stats,
+        method,
+        ActivationType::Int8,
+        output_path,
+        &["MatMul", "Gemm"],
+    )
 }

@@ -2,7 +2,7 @@
 //!
 //! `quantize-rs` converts FP32 ONNX model weights to INT8 or INT4,
 //! reducing model size by 4--8x with minimal accuracy loss. It supports
-//! per-tensor and per-channel weight quantization, plus restricted static INT8
+//! per-tensor and per-channel weight quantization, plus restricted static 8-bit
 //! Conv activation QDQ through `quantize_static`. Accuracy and runtime speed
 //! must be evaluated on representative workloads.
 //!
@@ -35,7 +35,10 @@ pub mod quantization;
 #[cfg(feature = "calibration")]
 pub use calibration::inference::ActivationEstimator;
 #[cfg(feature = "calibration")]
-pub use calibration::{quantize_static, quantize_static_matrix};
+pub use calibration::{
+    quantize_static, quantize_static_matrix, quantize_static_with_options,
+    StaticQuantizationOptions,
+};
 pub use calibration::{stats::ActivationStats, CalibrationDataset};
 pub use config::Config;
 pub use errors::QuantizeError;
