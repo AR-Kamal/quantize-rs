@@ -3,7 +3,7 @@
 The new operator-aware INT8 path passes a bounded WikiText-2 quality gate on the
 local GPT-2 export. It quantizes every eligible direct matrix weight and leaves
 both embedding tables unchanged. The file is **56.68% smaller**, but median
-inference latency is **44.10% higher** on this CPU. Runtime profiling shows
+inference latency was **44% and 87% higher** in two recorded runs on this CPU. Runtime profiling shows
 floating-point matrix kernels with weight dequantization; this is not integer
 Transformer execution.
 
@@ -29,6 +29,24 @@ It passes at `atol=1e-3`, `rtol=1e-4`; the largest absolute logit error is 0.000
 The predeclared gate requires FP32 perplexity at most 100 and an INT8 relative
 perplexity increase at most 3%. Both pass. These are project regression thresholds,
 not a universal quality standard. Timing and memory are observations, not gates.
+
+### v0.10.0 release run
+
+The table above is the first recorded run. The
+[release run](results/v0.10.0-gpt2.json) used the same machine, package versions
+and thresholds. Perplexity and file sizes are identical, and the gate passes.
+Timing and memory differ:
+
+| Metric | FP32 | Symmetric per-channel INT8 |
+|--------|------|---------------------------|
+| Median forward latency | 2,487.27 ms | 4,653.15 ms |
+| p95 forward latency | 2,842.78 ms | 5,525.13 ms |
+| Process RSS after evaluation | 627.04 MiB | 405.88 MiB |
+| Peak process RSS through evaluation | 1,197.35 MiB | 862.86 MiB |
+
+INT8 median latency is 87.08% higher than FP32 here, versus 44.10% in the first
+run. INT8 is slower in both, but the size of the slowdown is not stable. The cause
+of the difference was not investigated.
 
 ## Coverage
 

@@ -22,6 +22,14 @@ precision, and memory use depend on the model, runtime, and hardware. See the
 These examples describe the **0.10 API**. See the [changelog](CHANGELOG.md) for
 version history and migration notes.
 
+> **Scope:** quantize-rs is designed and validated primarily for
+> **computer-vision (CNN-style) ONNX models** such as ResNet, MobileNet, and
+> SqueezeNet. Weight-only quantization also applies to direct Conv, MatMul, and
+> Gemm weights in other architectures, but evidence there is limited to one
+> [GPT-2 evaluation](eval/GPT2_EVALUATION.md). Activation calibration does not
+> support Transformer, LLM, or other token-input models. See
+> [limitations](#runtime-compatibility-and-limitations).
+
 ## Supported workflows
 
 | Workflow | What is quantized | Entry points | Requirements |

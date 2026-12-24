@@ -1,6 +1,6 @@
 # Labeled CNN calibration evaluation
 
-The unreleased calibration path preserves accuracy on the published MNIST CNN.
+The calibration path released in v0.10.0 preserves accuracy on the published MNIST CNN.
 It produces smaller files and ONNX Runtime fuses both selected convolutions into
 integer operators. It was **slower than FP32** on the measured CPU. These results
 support correctness on this task, not a general speed or production-readiness claim.
@@ -26,6 +26,22 @@ It also contains quantize/dequantize, transpose and layout-reordering nodes.
 Integer fusion is confirmed for this runtime configuration; identifying the cause
 of slower inference requires deeper profiling. Whole-process RSS is effectively
 unchanged at this scale and is dominated by Python, the dataset and runtime.
+
+### v0.10.0 release run
+
+The [release run](results/v0.10.0-mnist.json) used the same machine and package
+versions. Accuracy and file sizes are identical to the table above, and the
+accuracy gate passes. Latency was much higher and noisier for every variant:
+
+| Variant | Median latency | p95 latency |
+|---------|----------------|-------------|
+| FP32 | 0.3786 ms | 3.7044 ms |
+| Conv weights INT8 | 0.4133 ms | 1.0881 ms |
+| Calibrated Conv INT8 | 0.7467 ms | 2.5006 ms |
+
+FP32 has the lowest median in both runs, but the absolute timings and ratios are
+not stable enough to quote as expected performance. The cause of the difference
+was not investigated.
 
 ## Methodology
 
@@ -68,8 +84,8 @@ synthetic regressions but were not evaluated on this labeled run.
 The evaluation now sets `session.x64quantprecision=1` through `ort_utils.py`
 and records it in `environment.session_config`. This avoids intermediate integer
 saturation on x64 CPUs without VNNI while retaining graph optimization. See
-[CPU runtime precision](../CALIBRATION.md#cpu-runtime-precision). The historical
-measurements above and their checked-in JSON report are unchanged; compare new
+[CPU runtime precision](../CALIBRATION.md#cpu-runtime-precision). The recorded
+measurements above and their checked-in JSON reports are unchanged; compare new
 latency measurements only with their recorded runtime and session settings.
 
 ## Reproduce
