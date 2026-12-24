@@ -32,7 +32,8 @@ now supports fixed FP32 `[1,K]` inputs through Rust and CLI.
   per-channel, symmetric or asymmetric. Other operator weights stay FP32.
 - Scalar asymmetric INT8 activation quantization. Zero is included in each range;
   zero-point tensors are INT8, not FP32. `symmetric` controls weights only.
-- MinMax, Percentile, Entropy and MSE activation range estimation.
+- MinMax, Percentile, Entropy and MSE activation range estimation. The default is
+  `percentile:99.99`. See [choosing a method](#choosing-a-method).
 - Nonempty, finite representative FP32 samples matching the model input without
   its batch dimension: dataset shape `[samples, C, H, W]`.
 
@@ -55,7 +56,7 @@ runs before the existing atomic save. Failures do not replace an existing output
 
 ```bash
 quantize-rs calibrate model.onnx --data samples.npy -o calibrated.onnx \
-    --method minmax --per-channel --symmetric --exclude sensitive.weight
+    --per-channel --symmetric --exclude sensitive.weight
 ```
 
 ```python
@@ -63,7 +64,7 @@ import quantize_rs
 
 quantize_rs.quantize_with_calibration(
     "model.onnx", "calibrated.onnx", calibration_data="samples.npy",
-    per_channel=True, symmetric=True, method="minmax",
+    per_channel=True, symmetric=True,
     excluded_layers=["sensitive.weight"], min_elements=16,
     layer_bits={"conv.weight": 8},
 )
@@ -79,6 +80,22 @@ fn main() -> Result<(), quantize_rs::QuantizeError> {
     Ok(())
 }
 ```
+
+## Choosing a method
+
+- `percentile:99.99` (default) ignores the most extreme 0.01% of values on each side.
+- `minmax` keeps the full observed range. One extreme value then costs resolution for all
+  others. It lost far more accuracy than the default on MobileNetV2.
+- `percentile` without a number means 99.9, which clips more.
+- `mse` and `entropy` choose between five fixed percentiles from 99 to 99.99. They are not
+  a full search and never return the full range.
+
+No method was best on every model in the [vision evaluation](eval/VISION_EVALUATION.md).
+Compare at least the default and `minmax` on held-out data for your model.
+
+**Changed after 0.10.0:** the default was `minmax` in Python and Rust and `percentile`
+(99.9) in the CLI. Pass `minmax` or `percentile:99.9` explicitly to keep earlier results.
+`calibrate-matrix` and `quantize_static_matrix` still default to `minmax`.
 
 ## Migration from v0.9
 
@@ -111,6 +128,7 @@ collisions, graph connectivity and rejection behavior.
 `eval/calibration_smoke_test.py` checks a two-Conv graph in ONNX Runtime with and
 without graph optimizations. It uses held-out synthetic inputs from the calibration
 distribution and bounds relative output RMSE to 5% for all four range methods.
+It also checks that the CLI and Python defaults match `percentile:99.99`.
 It also checks CLI validation/benchmark reports and, with `--python`, the actual
 installed Python extension's selection controls and errors.
 

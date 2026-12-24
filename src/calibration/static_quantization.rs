@@ -10,7 +10,8 @@ use crate::{OnnxModel, QuantConfig, QuantizeError, Quantizer};
 /// batch 1, and representative finite FP32 calibration samples. Only INT8 is
 /// supported. Other operators stay floating point. Exclusions and minimum
 /// element counts apply to Conv weights; a shared activation can still carry
-/// the quantized output of a selected upstream Conv.
+/// the quantized output of a selected upstream Conv. Activation ranges use the
+/// 99.99th percentile unless `config.calibration_method` is set.
 ///
 /// Weights use their own ranges. Activation parameters are computed from
 /// tensor-name-keyed statistics and saved as QuantizeLinear/DequantizeLinear
@@ -102,7 +103,10 @@ pub fn quantize_static_matrix(
             ),
         });
     }
-    let method = config.calibration_method.unwrap_or_default();
+    // Other defaults have not been evaluated for matrix graphs.
+    let method = config
+        .calibration_method
+        .unwrap_or(super::methods::CalibrationMethod::MinMax);
     let _: super::methods::CalibrationMethod = method.to_string().parse()?;
     let (weights, edges) = model.matrix_calibration_plan(&config)?;
     let outputs = Quantizer::new(config).quantize_selected_weights(&weights)?;

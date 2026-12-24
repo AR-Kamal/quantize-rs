@@ -1,6 +1,7 @@
 #![cfg(feature = "calibration")]
 //! Real tract inference and graph serialization; no downloaded model needed.
 use prost::Message;
+use quantize_rs::calibration::methods::CalibrationMethod;
 use quantize_rs::onnx_proto::{self as pb, tensor_proto::DataType};
 use quantize_rs::{quantize_static, CalibrationDataset, OnnxModel, QuantConfig, Quantizer};
 
@@ -146,6 +147,57 @@ fn test_real_calibration_changes_activations_not_weights() {
         }
         assert!((scales[1] / scales[0] - 10_000.0).abs() < 1.0);
     }
+}
+
+/// Scale of the QuantizeLinear node that consumes the model input `X`.
+fn input_scale(path: &std::path::Path) -> f32 {
+    let graph = pb::ModelProto::decode(std::fs::read(path).unwrap().as_slice())
+        .unwrap()
+        .graph
+        .unwrap();
+    let node = graph
+        .node
+        .iter()
+        .find(|n| n.op_type == "QuantizeLinear" && n.input[0] == "X")
+        .unwrap();
+    let scale = graph.initializer.iter().find(|t| t.name == node.input[1]);
+    scale.unwrap().float_data[0]
+}
+
+#[test]
+fn test_default_method_ignores_rare_outliers_and_minmax_keeps_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("source.onnx"), dir.path().join("out.onnx"));
+    std::fs::write(&src, model().encode_to_vec()).unwrap();
+    // 40,000 values within [-1, 1] and a single outlier (0.0025% of the data).
+    let mut samples: Vec<Vec<f32>> = (0..10_000)
+        .map(|i| {
+            let v = i as f32 / 10_000.0;
+            vec![v, -v, v / 2.0, -v / 2.0]
+        })
+        .collect();
+    samples[0][0] = 20.0;
+    let dataset = CalibrationDataset::from_samples(samples, vec![1, 2, 2]).unwrap();
+    let scale = |method: Option<CalibrationMethod>| {
+        let mut config = QuantConfig::int8();
+        config.calibration_method = method;
+        quantize_static(
+            src.to_str().unwrap(),
+            dst.to_str().unwrap(),
+            &dataset,
+            config,
+        )
+        .unwrap();
+        input_scale(&dst)
+    };
+    let default = scale(None);
+    assert_eq!(default, scale(Some(CalibrationMethod::Percentile(99.99))));
+    assert!(
+        default < 0.01,
+        "outlier widened the default range: {default}"
+    );
+    let minmax = scale(Some(CalibrationMethod::MinMax));
+    assert!((minmax - 21.0 / 255.0).abs() < 1e-3, "{minmax}");
 }
 
 #[test]

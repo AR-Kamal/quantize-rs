@@ -292,7 +292,8 @@ enum Commands {
         #[arg(long)]
         per_channel: bool,
 
-        #[arg(long, default_value = "percentile", value_parser = parse_calibration_method)]
+        /// Activation range: minmax, percentile[:NN] (99.9 if omitted), entropy or mse.
+        #[arg(long, default_value = "percentile:99.99", value_parser = parse_calibration_method)]
         method: String,
 
         /// Layer names to exclude from quantization (may be specified multiple times).
@@ -501,6 +502,29 @@ mod tests {
         for m in ["minmax", "percentile", "entropy", "mse"] {
             assert_eq!(parse_calibration_method(m).unwrap(), m);
         }
+    }
+
+    #[test]
+    fn calibration_command_defaults() {
+        let method = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Commands::Calibrate { method, .. } | Commands::CalibrateMatrix { method, .. } => method,
+            _ => unreachable!(),
+        };
+        // The Conv command must agree with the library default.
+        assert_eq!(
+            method(&["quantize-rs", "calibrate", "m.onnx", "--data", "d.npy"]),
+            quantize_rs::calibration::methods::CalibrationMethod::default().to_string()
+        );
+        assert_eq!(
+            method(&[
+                "quantize-rs",
+                "calibrate-matrix",
+                "m.onnx",
+                "--data",
+                "d.npy"
+            ]),
+            "minmax"
+        );
     }
 
     #[test]

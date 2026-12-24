@@ -20,7 +20,7 @@ retain their contract.
 - Symmetric per-channel INT8 weights are required. MatMul uses axis 1; Gemm uses
   axis 1 or axis 0 for `transB=1`. Biases retain their FP32 initializer contents.
 - Activations use scalar asymmetric INT8 Q/DQ with zero included in their range.
-  MinMax (CLI default), Percentile, Entropy and MSE methods use the existing
+  MinMax (the CLI and Rust default here, unlike Conv calibration), Percentile, Entropy and MSE methods use the existing
   statistics implementation. Activation statistics never determine weight ranges.
 - Opset >= 13, inline finite FP32 scalar/vector/matrix initializers, preserved
   ONNX sections, valid graph definitions and supported operator arities/attributes.

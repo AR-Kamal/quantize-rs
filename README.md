@@ -170,7 +170,7 @@ an NPY file shaped `[samples,C,H,W]`. The model input must be fixed `[1,C,H,W]`.
 Measure accuracy on a separate held-out dataset.
 
 ```bash
-quantize-rs calibrate cnn.onnx --data samples.npy -o cnn_int8.onnx --method minmax --per-channel --symmetric
+quantize-rs calibrate cnn.onnx --data samples.npy -o cnn_int8.onnx --per-channel --symmetric
 ```
 
 The equivalent Python call is:
@@ -180,11 +180,14 @@ import quantize_rs
 
 quantize_rs.quantize_with_calibration(
     "cnn.onnx", "cnn_int8.onnx", calibration_data="samples.npy",
-    method="minmax", per_channel=True, symmetric=True,
+    per_channel=True, symmetric=True,
 )
 ```
 
-Methods include `minmax`, `percentile`, `percentile:NN`, `entropy`, and `mse`.
+Methods include `minmax`, `percentile`, `percentile:NN`, `entropy`, and `mse`. After
+0.10.0 the default is `percentile:99.99`; in 0.10.0 it was `minmax` in Python and Rust
+and `percentile` (99.9) in the CLI. `minmax` can lose a lot of accuracy on MobileNet-style
+models; see the [vision evaluation](eval/VISION_EVALUATION.md) and compare methods on your model.
 Activation ranges come from real inference; weight ranges come from the weights.
 The `symmetric` setting applies to weights. Activations use scalar asymmetric
 INT8 parameters. Missing data and unsupported layouts return errors.
@@ -256,13 +259,16 @@ configuration-file workflows.
 ## Evaluation results
 
 These are recorded CPU measurements with **ONNX Runtime 1.22.1**, not predictions
-for other hardware, runtime versions, or models. Both quantized runs were slower
-than their FP32 baselines on the measured machine.
+for other hardware, runtime versions, or models. Both quantized runs in this table
+were slower than their FP32 baselines on the measured machine.
 
 | Evaluation | Recorded quality | Model file size | Full report |
 |------------|------------------|-----------------|-------------|
 | MNIST CNN, calibrated Conv INT8 | 98.91% top-1 vs 98.90% FP32 on 10,000 test images | 18,172 vs 26,143 bytes | [CNN methodology and results](eval/CNN_EVALUATION.md) |
 | GPT-2, symmetric per-channel weight INT8 | 37.2634 perplexity vs 36.6704 FP32 on a fixed 32,768-token prefix | 56.68% smaller | [GPT-2 coverage and results](eval/GPT2_EVALUATION.md) |
+
+The [vision evaluation](eval/VISION_EVALUATION.md) covers calibrated ResNet-18,
+MobileNetV2 and SqueezeNet, including cases that lose accuracy or fail.
 
 The reports include dataset scope, model hashes, runtime settings, latency,
 process memory, and reproduction commands. They establish bounded regression

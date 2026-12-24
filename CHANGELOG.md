@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Behavioral change:** static Conv calibration now defaults to `percentile:99.99` in the
+  CLI, Python and Rust. The previous defaults were `percentile` (99.9) in the CLI and
+  `minmax` in Python and Rust. Models calibrated without an explicit method will differ.
+  On MobileNetV2, top-1 accuracy was 75.72% with the new default, 67.30% with 99.9 and 48.42%
+  with `minmax` (FP32 78.46%); on SqueezeNet the new default was 1.68 points below `minmax`.
+  Pass `percentile:99.9` or `minmax` to keep the old behavior. `CalibrationMethod::default()`
+  changes accordingly. Matrix calibration keeps `minmax`.
+  See [choosing a method](CALIBRATION.md#choosing-a-method).
+- Documented that `mse` and `entropy` choose between five fixed percentiles.
+
+### Added
+
+- Vision model evaluation (`eval/vision_evaluation.py`) for ResNet-18, MobileNetV2 and
+  SqueezeNet on Imagenette. See [results and limitations](eval/VISION_EVALUATION.md),
+  including the `minmax` accuracy loss on MobileNetV2 that motivated the new default.
+
 ## [0.10.0] - 2026-09-11
 
 This version focuses on quantization correctness, reproducible evaluation, and

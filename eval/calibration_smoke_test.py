@@ -97,7 +97,7 @@ def main():
         np.save(data, rng.uniform(-1, 1, (24, 3, 8, 8)).astype(np.float32))
         held_out = rng.uniform(-1, 1, (5, 3, 8, 8)).astype(np.float32)
         np.save(root / "held_out.npy", held_out)
-        for method in ["minmax", "percentile:99.9", "entropy", "mse"]:
+        for method in ["minmax", "percentile:99.99", "percentile:99.9", "entropy", "mse"]:
             print(f"[check] {method}: CLI Conv calibration", flush=True)
             dst = root / f"{method.replace(':', '_')}.onnx"
             run(args.binary, "calibrate", src, "--data", data, "-o", dst, "--method", method, "--per-channel", "--symmetric")
@@ -107,6 +107,10 @@ def main():
             assert json.loads(run(args.binary, "validate", src, dst, "--format", "json").stdout)["validation_passed"]
             assert json.loads(run(args.binary, "benchmark", src, dst, "--format", "json").stdout)["structure_preserved"]
             print(f"[ok] {method}: activation QDQ, ORT accuracy and optimization parity")
+        default = root / "default.onnx"
+        run(args.binary, "calibrate", src, "--data", data, "-o", default, "--per-channel", "--symmetric")
+        assert default.read_bytes() == (root / "percentile_99.99.onnx").read_bytes()
+        assert default.read_bytes() != (root / "minmax.onnx").read_bytes()
         dst = root / "excluded.onnx"
         run(args.binary, "calibrate", src, "--data", data, "-o", dst, "--exclude", "second.weight", "--method", "minmax")
         g = onnx.load(dst).graph
@@ -121,6 +125,8 @@ def main():
         if args.python_api:
             print("[check] Python Conv calibration", flush=True)
             import quantize_rs
+            quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True)
+            assert dst.read_bytes() == (root / "percentile_99.99.onnx").read_bytes()
             quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True,
                                                  excluded_layers=["second.weight"], min_elements=1, layer_bits={"first.weight": 8})
             g = onnx.load(dst).graph

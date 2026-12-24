@@ -1,0 +1,100 @@
+# Vision model calibration evaluation
+
+Static Conv calibration measured on three pretrained ImageNet CNNs. It works well on
+ResNet-18, loses a lot of accuracy on MobileNetV2 with `minmax`, and cannot calibrate the
+converted SqueezeNet graph without a workaround. The results led to a new default method,
+`percentile:99.99`. They are bounded to one CPU and runtime and are not general accuracy
+or speed claims.
+
+## Method comparison
+
+[Full record](results/vision-cpu.json): v0.10.0 code, 2,000 images, 100 calibration
+samples, ONNX Runtime 1.22.1 CPUExecutionProvider, one thread. "Change" is percentage
+points of top-1 against FP32 on the same images, with a 95% interval.
+
+| Model | Variant | Top-1 | Change | Size | Median latency |
+|-------|---------|-------|--------|------|----------------|
+| ResNet-18 | FP32 | 75.20% | | 46.82 MB | 32.3 ms |
+| | Weight-only INT8 | 75.50% | +0.30 [-0.18, +0.78] | 13.35 MB | 48.1 ms |
+| | Calibrated, `minmax` | 75.10% | -0.10 [-0.78, +0.58] | 13.37 MB | **18.3 ms** |
+| | Calibrated, `percentile:99.99` | 75.40% | +0.20 [-0.48, +0.88] | 13.37 MB | **18.3 ms** |
+| MobileNetV2 | FP32 | 76.95% | | 14.24 MB | 9.4 ms |
+| | Weight-only INT8 | 77.25% | +0.30 [-0.46, +1.06] | 3.95 MB | 25.1 ms |
+| | Calibrated, `minmax` | 48.45% | **-28.50 [-30.73, -26.27]** | 3.99 MB | 13.5 ms |
+| | Calibrated, `percentile:99.99` | 75.60% | -1.35 [-2.83, +0.13] | 3.99 MB | 13.6 ms |
+| | BatchNorm folded, `minmax` | 66.30% | -10.65 [-12.42, -8.88] | 3.76 MB | 10.8 ms |
+| | BatchNorm folded, `percentile:99.99` | 75.25% | -1.70 [-2.81, -0.59] | 3.76 MB | 10.7 ms |
+| SqueezeNet 1.0 | FP32 | 58.30% | | 4.95 MB | 6.8 ms |
+| | Weight-only INT8 | 58.15% | -0.15 [-0.64, +0.34] | 1.29 MB | 9.3 ms |
+| | Calibrated | fails | | | |
+| | Dropout removed, `minmax` | 59.05% | +0.75 [-0.17, +1.67] | 1.31 MB | 11.9 ms |
+| | Dropout removed, `percentile:99.99` | 57.70% | -0.60 [-1.41, +0.21] | 1.31 MB | 11.8 ms |
+
+## Confirming the default
+
+[Full record](results/vision-default-cpu.json): 1,425 further images that were not used
+to choose the method, calibrated without a `--method` argument. Top-1 accuracy, with the
+change against FP32 in percentage points:
+
+| Model | FP32 | `percentile:99.99` (new default) | `minmax` (0.10.0 Python/Rust default) | `percentile:99.9` (0.10.0 CLI default) |
+|-------|------|------|------|------|
+| ResNet-18 | 75.16% | 74.95% (-0.21) | 75.09% (-0.07) | 74.04% (-1.12) |
+| MobileNetV2 | 78.46% | **75.72% (-2.74)** | 48.42% (-30.04) | 67.30% (-11.16) |
+| SqueezeNet, Dropout removed | 60.49% | 59.51% (-0.98) | 61.19% (+0.70) | 56.21% (-4.28) |
+
+On SqueezeNet the new default is 1.68 points below `minmax` [-2.82, -0.55], so it is a
+safer default rather than the best method for every model. Timings in this record are
+noisier than in the first run; use the first run for latency.
+
+## Findings
+
+- **`minmax` is unsafe for MobileNetV2.** `percentile:99.99` recovers most of the loss,
+  but still costs 1.4 to 2.7 points. No method was best on all three models.
+- **`mse` is not an independent method in practice.** It compares five fixed percentiles
+  (99 to 99.99) and never the full range. In this run its models were byte-identical to
+  `percentile:99.99` for every model, so they are omitted from the table.
+- **A full MSE search was tried and rejected.** Searching every pair of histogram bounds
+  gave 65.50% on MobileNetV2, against 75.60% for `percentile:99.99` on the same images, and no
+  clear difference on the other two models. On 16 images it did lower total tensor error, but
+  1.4% of MobileNetV2 channels lost over 10% of their signal, against 0.3%. Low total error
+  favors channels with large values; that likely explains the loss but was not proven.
+- **Folding BatchNorm into Conv before calibration** recovers part of the `minmax` loss on
+  MobileNetV2 and lowers its latency. It shows no accuracy benefit with
+  `percentile:99.99`. quantize-rs does not fold; the evaluator uses ONNX Runtime.
+- **Speed depends on the model.** Calibrated ResNet-18 took 43% less time than FP32.
+  MobileNetV2 and SqueezeNet were slower than FP32 in every quantized variant.
+- **Weight-only INT8 was slower than FP32 on all three models.** Its optimized graphs keep
+  one DequantizeLinear per Conv and do not use the NCHWc Conv kernels the FP32 graphs use.
+- **SqueezeNet calibration fails in tract 0.21.** Its Dropout accepts one input, while
+  opset 13 passes the ratio as a second input. The error is explicit; no file is written.
+
+## Method and limits
+
+- Models: the ONNX model zoo files used by `validate_models.py`, pinned by SHA-256,
+  converted to opset 13 with batch size 1. Converted and folded graphs match the source
+  outputs on 20 images.
+- Data: [Imagenette 320px](https://github.com/fastai/imagenette), pinned by SHA-256.
+  Calibration samples come from its train split. Accuracy uses val images 500 to 2,499 of
+  a seeded shuffle; the first 500 were used to explore methods and are excluded here. The
+  confirmation uses images 2,500 to 3,924.
+- Predictions are scored over all 1,000 classes, but only ten classes are present. Just 68
+  of the 2,000 images come from the original ImageNet validation set; the others are ImageNet
+  training images, which the models may have seen. Absolute accuracy is therefore not
+  comparable to published numbers. The comparison with FP32 is paired on the same images.
+- Weights are symmetric per-channel and only Conv weights are quantized in both INT8 modes.
+- Latency: 100 runs per variant, alternating between variants in blocks of 10.
+
+## Reproduce
+
+```bash
+python -m pip install numpy onnx onnxruntime psutil pillow
+python eval/validate_models.py            # downloads the three models if missing
+cargo build --locked --release --bin quantize-rs
+python eval/vision_evaluation.py --download --binary target/release/quantize-rs \
+  --first-image 500 --images 2000
+python eval/vision_evaluation.py --binary target/release/quantize-rs \
+  --methods default minmax percentile:99.9 --first-image 2500 --images 1425 --latency-runs 50
+```
+
+The dataset download is 342 MB and the runs took 15 and 12 minutes on the recorded machine. This is
+a manual evaluation; CI does not run it and it does not enforce an accuracy gate.
