@@ -143,13 +143,14 @@ fn quantize(
 /// sample_shape, when supplied, must match the supplied dataset.
 /// method is minmax, percentile, percentile:NN, entropy or mse.
 /// activation_type is uint8 or int8; weights are always int8.
+/// fold_batch_norm merges BatchNormalization into Conv; it needs per_channel=True.
 #[cfg(feature = "calibration")]
 #[pyfunction]
 #[pyo3(signature = (
     input_path, output_path, calibration_data=None, bits=8, per_channel=false,
     method="percentile:99.99", num_samples=100, sample_shape=None, native_int4=false,
     symmetric=false, excluded_layers=None, min_elements=0, layer_bits=None,
-    activation_type="uint8",
+    activation_type="uint8", fold_batch_norm=true,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn quantize_with_calibration(
@@ -168,6 +169,7 @@ fn quantize_with_calibration(
     min_elements: usize,
     layer_bits: Option<std::collections::HashMap<String, u8>>,
     activation_type: &str,
+    fold_batch_norm: bool,
 ) -> PyResult<()> {
     let _ = num_samples;
     let layer_bits = layer_bits.unwrap_or_default();
@@ -201,8 +203,9 @@ fn quantize_with_calibration(
             min_elements,
             layer_bits,
         };
-        let options =
-            crate::StaticQuantizationOptions::default().with_activation_type(activation_type);
+        let options = crate::StaticQuantizationOptions::default()
+            .with_activation_type(activation_type)
+            .with_fold_batch_norm(fold_batch_norm);
         crate::quantize_static_with_options(input_path, output_path, &dataset, config, options)
             .map_err(|e| PyRuntimeError::new_err(format!("{e}")))
     })

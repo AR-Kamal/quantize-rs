@@ -1,7 +1,7 @@
 //! Restricted static INT8 Conv quantization. All mutations happen on a candidate
 //! model so validation or I/O errors leave the caller's model unchanged.
 
-use super::{graph_builder::QdqWeightInput, OnnxModel, WeightTensor};
+use super::{batch_norm::f32_values, graph_builder::QdqWeightInput, OnnxModel, WeightTensor};
 use crate::calibration::{
     methods::{ActivationType, CalibrationMethod},
     stats::{calculate_optimal_range_from_stats, ActivationStats},
@@ -219,7 +219,55 @@ impl OnnxModel {
         activation_type: ActivationType,
         path: &str,
     ) -> Result<()> {
-        self.save_calibrated_operators(weights, stats, method, activation_type, path, &["Conv"])
+        let mut weights = weights.to_vec();
+        self.fit_conv_biases(&mut weights, stats, method)?;
+        self.save_calibrated_operators(&weights, stats, method, activation_type, path, &["Conv"])
+    }
+
+    /// Raise weight scales that are too small for the Conv bias.
+    ///
+    /// Runtimes store the bias of an integer Conv as INT32 in steps of
+    /// `input scale * weight scale`. A channel with near-zero weights and a normal bias, such
+    /// as a pruned channel after merging BatchNormalization, would overflow and lose its bias.
+    /// Weights lose precision only where they are negligible compared to the bias.
+    fn fit_conv_biases(
+        &self,
+        weights: &mut [QdqWeightInput],
+        stats: &HashMap<String, ActivationStats>,
+        method: CalibrationMethod,
+    ) -> Result<()> {
+        let Some(graph) = self.proto.graph.as_ref() else {
+            return Ok(());
+        };
+        let initializers: HashMap<&str, &TensorProto> = graph
+            .initializer
+            .iter()
+            .map(|t| (t.name.as_str(), t))
+            .collect();
+        let mut convs: HashMap<&str, Vec<&NodeProto>> = HashMap::new();
+        for node in graph.node.iter().filter(|n| n.op_type == "Conv") {
+            if let Some(weight) = node.input.get(1) {
+                convs.entry(weight).or_default().push(node);
+            }
+        }
+        for weight in weights {
+            for node in convs
+                .get(weight.original_name.as_str())
+                .into_iter()
+                .flatten()
+            {
+                let bias = node
+                    .input
+                    .get(2)
+                    .and_then(|name| initializers.get(name.as_str()))
+                    .and_then(|tensor| f32_values(tensor));
+                if let Some(bias) = bias {
+                    let input = activation_params(stats, method, &node.input[0])?;
+                    fit_bias(weight, &bias, input.scale());
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn save_calibrated_operators(
@@ -339,6 +387,44 @@ impl OnnxModel {
     }
 }
 
+/// Largest INT32 bias magnitude allowed by [`fit_bias`]. The other half of the INT32 range
+/// stays free for the sum of weight and activation products.
+const MAX_QUANTIZED_BIAS: f64 = (1u32 << 30) as f64;
+
+/// Rescale Conv weight channels (axis 0) so that `bias / (input_scale * scale)` fits INT32.
+fn fit_bias(weight: &mut QdqWeightInput, bias: &[f32], input_scale: f32) {
+    let channels = weight.scales.len();
+    if channels == 0 || weight.quantized_values.len() < channels {
+        return;
+    }
+    let per_channel = weight.quantized_values.len() / channels;
+    for (c, values) in weight
+        .quantized_values
+        .chunks_exact_mut(per_channel)
+        .enumerate()
+    {
+        // One shared scale has to fit the largest bias.
+        let own = if channels == bias.len() {
+            &bias[c..=c]
+        } else {
+            bias
+        };
+        let largest = own.iter().fold(0.0f32, |m, b| m.max(b.abs()));
+        let needed = (f64::from(largest) / (f64::from(input_scale) * MAX_QUANTIZED_BIAS)) as f32;
+        let scale = weight.scales[c];
+        if !needed.is_finite() || needed <= scale {
+            continue;
+        }
+        let zero_point = f32::from(weight.zero_points[c]);
+        for value in values {
+            // Moves toward the zero point, so the result stays in range.
+            let shrunk = (f32::from(*value) - zero_point) * (scale / needed);
+            *value = (shrunk.round() + zero_point) as i8;
+        }
+        weight.scales[c] = needed;
+    }
+}
+
 fn fresh_names(used: &mut HashSet<String>, counter: &mut usize) -> [String; 5] {
     loop {
         let prefix = format!("_quantize_rs_activation_{}", *counter);
@@ -351,18 +437,12 @@ fn fresh_names(used: &mut HashSet<String>, counter: &mut usize) -> [String; 5] {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn append_qdq(
-    nodes: &mut Vec<NodeProto>,
-    tensors: &mut Vec<TensorProto>,
+/// Activation parameters of one tensor. Both integer types use this scale.
+fn activation_params(
     stats: &HashMap<String, ActivationStats>,
     method: CalibrationMethod,
-    activation_type: ActivationType,
     edge: &str,
-    input: &str,
-    output: &str,
-    names: &[String; 5],
-) -> Result<()> {
+) -> Result<QuantParams> {
     let stat = stats
         .get(edge)
         .ok_or_else(|| unsupported(format!("missing activation statistics for tensor '{edge}'")))?;
@@ -384,6 +464,22 @@ fn append_qdq(
             "activation scale overflow for '{edge}'"
         )));
     }
+    Ok(params)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_qdq(
+    nodes: &mut Vec<NodeProto>,
+    tensors: &mut Vec<TensorProto>,
+    stats: &HashMap<String, ActivationStats>,
+    method: CalibrationMethod,
+    activation_type: ActivationType,
+    edge: &str,
+    input: &str,
+    output: &str,
+    names: &[String; 5],
+) -> Result<()> {
+    let params = activation_params(stats, method, edge)?;
     tensors.push(TensorProto {
         name: names[0].clone(),
         data_type: tensor_proto::DataType::Float as i32,
@@ -419,4 +515,43 @@ fn append_qdq(
         ..Default::default()
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn weight(values: &[i8], scales: &[f32], zero_points: &[i8]) -> QdqWeightInput {
+        QdqWeightInput {
+            original_name: "W".into(),
+            quantized_values: values.to_vec(),
+            scales: scales.to_vec(),
+            zero_points: zero_points.to_vec(),
+            bits: 8,
+            axis: (scales.len() > 1).then_some(0),
+        }
+    }
+
+    #[test]
+    fn only_channels_with_an_overflowing_bias_are_rescaled() {
+        // Channel 0 is ordinary. Channel 1 would need a bias of 1e10 steps.
+        let mut w = weight(&[127, -50, 127, -127], &[0.01, 1e-8], &[0, 0]);
+        fit_bias(&mut w, &[1.0, 1.0], 0.01);
+        assert_eq!(w.scales[0], 0.01);
+        assert_eq!(w.quantized_values[..2], [127, -50]);
+        let steps = 1.0 / (0.01 * f64::from(w.scales[1]));
+        assert!((steps / MAX_QUANTIZED_BIAS - 1.0).abs() < 1e-6, "{steps}");
+        // 127 * 1e-8 in steps of 9.3e-8.
+        assert_eq!(w.quantized_values[2..], [14, -14]);
+    }
+
+    #[test]
+    fn shared_scale_fits_the_largest_bias_and_keeps_the_zero_point() {
+        let mut w = weight(&[127, -128, 100, 100], &[1e-8], &[100]);
+        fit_bias(&mut w, &[0.0, -1.0], 0.01);
+        assert!((w.scales[0] / 9.313_226e-8 - 1.0).abs() < 1e-5);
+        assert_eq!(w.zero_points, [100]);
+        // 27 and -228 steps from the zero point shrink by 9.31.
+        assert_eq!(w.quantized_values, [103, 76, 100, 100]);
+    }
 }

@@ -28,8 +28,10 @@ now supports fixed FP32 `[1,K]` inputs through Rust and CLI.
 
 - One FP32 model input with fixed positive NCHW dimensions and batch size 1.
 - ONNX default-domain opset >= 13. Convert older models before calibration.
+- BatchNormalization after a selected Conv is [merged](#batchnormalization) with
+  per-channel weights.
 - Inline FP32 Conv weights. Weight quantization may be per-tensor or axis-0
-  per-channel, symmetric or asymmetric. Other operator weights stay FP32.
+  per-channel, symmetric or asymmetric. Per-channel weights are always symmetric. Other operator weights stay FP32.
 - Scalar asymmetric UINT8 activation quantization, or INT8 on request. Zero is included in
   each range. `symmetric` controls weights only, and weights are always INT8.
   See [activation type](#activation-type).
@@ -50,7 +52,9 @@ Shared data inputs reuse one QDQ pair. Conv weights shared with a non-Conv use a
 rejected. `layer_bits` is exposed consistently but accepts only 8 in this path.
 
 Graph input/output names are preserved. QDQ nodes appear before their consumers;
-generated activation names avoid graph and weight-QDQ names. Transform validation
+generated activation names avoid graph and weight-QDQ names. Dropout is treated as a
+pass-through during calibration, unless it may run in training mode or its mask is used, and
+stays in the saved model. Transform validation
 runs before the existing atomic save. Failures do not replace an existing output.
 
 ## Usage
@@ -118,6 +122,33 @@ quantize_static_with_options("model.onnx", "calibrated.onnx", &samples, config, 
 
 Only x64 has been measured. Compare both types if you deploy elsewhere or your runtime
 requires signed activations. Matrix calibration still writes INT8.
+
+## BatchNormalization
+
+With per-channel weights, a BatchNormalization node that directly follows a selected Conv is
+merged into that Conv before quantization. Its scale and offset become part of the Conv
+weight and bias, so the model computes the same function with fewer operators. Activation
+ranges are then measured after normalization.
+
+A pair is left as it is when merging would not be exact: the Conv output has another
+consumer or is a model output, the Conv weight is shared, the node is in training mode, or
+its parameters are not FP32 initializers. Excluded Conv nodes are not merged.
+
+Merging is skipped without `--per-channel`. It scales each weight channel separately, and
+one shared scale then fits poorly: in a test on 800 images, MobileNetV2 with per-tensor
+weights fell from 71.75% to 42.88% top-1 when merged.
+
+**Changed after 0.10.0:** 0.10.0 never merged. Use `--no-fold-batch-norm`,
+`fold_batch_norm=False` in Python, or
+`StaticQuantizationOptions::default().with_fold_batch_norm(false)` in Rust to keep the nodes.
+
+### Channels with near-zero weights
+
+Pruned or dead channels can have weights near zero and a normal bias, often as a result of
+merging. Runtimes store the bias of an integer Conv as INT32 in steps of
+`input scale * weight scale`, which would overflow for such a channel. Calibration raises the
+weight scale of these channels until the bias fits, whether or not anything was merged. Their
+weights lose precision only where they are negligible compared to the bias.
 
 ## Migration from v0.9
 

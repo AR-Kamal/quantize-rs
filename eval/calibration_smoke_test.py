@@ -39,6 +39,38 @@ def build_model(path):
     onnx.save(model, path)
 
 
+def build_batch_norm_model(path, dead_channel=False):
+    """Conv -> BatchNormalization -> Relu -> Dropout -> Conv -> BatchNormalization, like common CNN exports.
+
+    dead_channel zeroes one BatchNormalization scale, as in pruned models: the channel only outputs its offset.
+    """
+    rng = np.random.default_rng(34)
+    nodes, tensors, value = [], [], "X"
+    for i, (inputs, outputs) in enumerate([(3, 4), (4, 2)]):
+        nodes += [helper.make_node("Conv", [value, f"w{i}"], [f"c{i}"], kernel_shape=[3, 3], pads=[1] * 4),
+                  helper.make_node("BatchNormalization", [f"c{i}", f"s{i}", f"b{i}", f"m{i}", f"v{i}"], ["Y" if i else "n0"])]
+        tensors += [numpy_helper.from_array(a.astype(np.float32), f"{name}{i}") for name, a in [
+            ("w", rng.normal(0, 0.2, (outputs, inputs, 3, 3))), ("s", rng.uniform(0.5, 2, outputs)),
+            ("b", rng.normal(0, 0.3, outputs)), ("m", rng.normal(0, 0.1, outputs)), ("v", rng.uniform(0.05, 0.5, outputs))]]
+        if not i:
+            if dead_channel:
+                for name, number in [("s0", 0.0), ("b0", 1.0)]:
+                    tensor = next(t for t in tensors if t.name == name)
+                    values = numpy_helper.to_array(tensor).copy()
+                    values[0] = number
+                    tensor.CopyFrom(numpy_helper.from_array(values, name))
+            # The opset 13 Dropout form with a ratio input and an unused mask output.
+            nodes += [helper.make_node("Relu", ["n0"], ["r0"]), helper.make_node("Dropout", ["r0", "ratio"], ["d0", "mask"])]
+            tensors.append(numpy_helper.from_array(np.float32(0.5), "ratio"))
+            value = "d0"
+    graph = helper.make_graph(nodes, "batch_norm_smoke", [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 3, 8, 8])],
+                              [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 2, 8, 8])], tensors)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    model.ir_version = 8
+    onnx.checker.check_model(model)
+    onnx.save(model, path)
+
+
 def run(binary, *args, ok=True):
     p = subprocess.run([binary, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     if ok and p.returncode:
@@ -111,6 +143,12 @@ def main():
         run(args.binary, "calibrate", src, "--data", data, "-o", default, "--per-channel", "--symmetric")
         assert default.read_bytes() == (root / "percentile_99.99.onnx").read_bytes()
         assert default.read_bytes() != (root / "minmax.onnx").read_bytes()
+        # Every weight setting must run in ORT; asymmetric per-channel weights once did not.
+        for name, flags in [("per_channel_only", ["--per-channel"]), ("symmetric_only", ["--symmetric"]), ("no_weight_flags", [])]:
+            path = root / f"{name}.onnx"
+            run(args.binary, "calibrate", src, "--data", data, "-o", path, *flags)
+            check_accuracy(src, path, held_out)
+        assert default.read_bytes() == (root / "per_channel_only.onnx").read_bytes()
         signed = root / "signed.onnx"
         run(args.binary, "calibrate", src, "--data", data, "-o", signed, "--per-channel", "--symmetric", "--activation-type", "int8")
         for path, expected in [(default, TensorProto.UINT8), (signed, TensorProto.INT8)]:
@@ -121,6 +159,27 @@ def main():
         # Unsigned activations must let ORT run every Conv in this graph on integers.
         operators = [n.op_type for n in onnx.load(default.with_suffix(".optimized.onnx")).graph.node]
         assert "Conv" not in operators and operators.count("QLinearConv") == 2, operators
+        print("[check] BatchNormalization merged into Conv", flush=True)
+        bn_src = root / "bn.onnx"
+        build_batch_norm_model(bn_src)
+        for name, flags, remaining in [("bn_merged", ["--per-channel"], 0), ("bn_kept", ["--per-channel", "--no-fold-batch-norm"], 2),
+                                       ("bn_per_tensor", [], 2)]:
+            path = root / f"{name}.onnx"
+            run(args.binary, "calibrate", bn_src, "--data", data, "-o", path, "--symmetric", *flags)
+            operators = [n.op_type for n in onnx.load(path).graph.node]
+            assert operators.count("BatchNormalization") == remaining and operators.count("Dropout") == 1, (name, operators)
+            check_accuracy(bn_src, path, held_out)
+            assert json.loads(run(args.binary, "validate", bn_src, path, "--format", "json").stdout)["validation_passed"]
+            assert json.loads(run(args.binary, "benchmark", bn_src, path, "--format", "json").stdout)["structure_preserved"], name
+        operators = [n.op_type for n in onnx.load(root / "bn_merged.optimized.onnx").graph.node]
+        assert "Conv" not in operators and operators.count("QLinearConv") == 2, operators
+        # The merged bias of a dead channel once overflowed INT32 in ORT and vanished without an error.
+        dead_src = root / "dead.onnx"
+        build_batch_norm_model(dead_src, dead_channel=True)
+        for name, flags in [("dead_merged", ["--per-channel"]), ("dead_kept", ["--per-channel", "--no-fold-batch-norm"])]:
+            path = root / f"{name}.onnx"
+            run(args.binary, "calibrate", dead_src, "--data", data, "-o", path, *flags)
+            check_accuracy(dead_src, path, held_out)
         dst = root / "excluded.onnx"
         run(args.binary, "calibrate", src, "--data", data, "-o", dst, "--exclude", "second.weight", "--method", "minmax")
         g = onnx.load(dst).graph
@@ -140,6 +199,10 @@ def main():
             quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True,
                                                  activation_type="int8")
             assert dst.read_bytes() == signed.read_bytes()
+            for fold, expected in [(True, "bn_merged"), (False, "bn_kept")]:
+                quantize_rs.quantize_with_calibration(str(bn_src), str(dst), calibration_data=str(data), per_channel=True,
+                                                     symmetric=True, fold_batch_norm=fold)
+                assert dst.read_bytes() == (root / f"{expected}.onnx").read_bytes()
             quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True,
                                                  excluded_layers=["second.weight"], min_elements=1, layer_bits={"first.weight": 8})
             g = onnx.load(dst).graph

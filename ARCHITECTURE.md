@@ -14,6 +14,7 @@ See [CALIBRATION.md](CALIBRATION.md) for its precise restrictions and migration.
 | `src/onnx_utils/mod.rs` | ONNX loading, metadata, initializer extraction, QDQ introspection and atomic saving |
 | `src/onnx_utils/graph_builder.rs` | Weight QDQ transform, connectivity validation and opset migration |
 | `src/onnx_utils/calibrated.rs` | Static Conv eligibility, activation QDQ insertion, collision-free activation names and transactional candidate transform |
+| `src/onnx_utils/batch_norm.rs` | Merging BatchNormalization into per-channel Conv weights before calibration |
 | `src/onnx_utils/matrix_calibrated.rs` | Experimental MatMul/Gemm eligibility, fixed `[1,K]` input validation and calibration planning |
 | `src/onnx_utils/quantization_nodes.rs` | Internal protobuf builders and native INT4 wire packing |
 | `src/calibration/static_quantization.rs` | Public `quantize_static` orchestration and representative dataset validation |
@@ -65,6 +66,12 @@ labels them using original input names. Computational tensor labels are resolved
 before optimization; output-slot order preserves the correspondence after
 optimization. Node names and initializer names are never used to match activation
 statistics to weights. Standalone `ActivationEstimator` also reports tensor names.
+
+With per-channel weights, `src/onnx_utils/batch_norm.rs` first merges BatchNormalization
+into the selected Conv nodes. The Conv takes the BatchNormalization output name, so inference
+on the source file still yields the right statistics for every remaining tensor.
+Before saving, `fit_conv_biases` in `src/onnx_utils/calibrated.rs` raises weight scales that
+would overflow the INT32 bias of an integer Conv.
 
 Each selected Conv input receives scalar UINT8 QDQ (INT8 on request), shared by selected consumers
 of that edge. A selected upstream Conv output already has QDQ and is reused.

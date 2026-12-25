@@ -42,8 +42,9 @@ DATA_SHA = "569b4497c98db6dd29f335d1f109cf315fe127053cedf69010d047f0188e158c"
 CLASSES = {"n01440764": 0, "n02102040": 217, "n02979186": 482, "n03000684": 491, "n03028079": 497,
            "n03394916": 566, "n03417042": 569, "n03425413": 571, "n03445777": 574, "n03888257": 701}
 SEED = 2026
-# tract 0.21 rejects opset 13 Dropout with a ratio input, so this graph cannot be calibrated.
-KNOWN_FAILURES = {("squeezenet", "original"): "Dropout"}
+# Suffixes accepted after a method name, such as "default+int8+unmerged".
+SUFFIXES = {"int8": ["--activation-type", "int8"], "unmerged": ["--no-fold-batch-norm"], "pertensor": []}
+PER_CHANNEL = ["--per-channel", "--symmetric"]
 # name: (file, sha256, preprocessing)
 MODELS = {
     "resnet18": ("resnet18-v1-7.onnx", "4e8f8653e7a2222b3904cc3fe8e304cd8b339ce1d05fd24688162f86fb6df52c", "torch"),
@@ -179,7 +180,8 @@ def main():
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=Path("target/vision-evaluation"))
     parser.add_argument("--models", nargs="+", choices=MODELS, default=list(MODELS))
-    parser.add_argument("--methods", nargs="+", default=["minmax", "percentile:99.99", "mse"], help='calibration methods to compare; "default" omits --method, a "+int8" suffix sets the activation type')
+    parser.add_argument("--skip-folded", action="store_true", help="evaluate only the graphs as converted")
+    parser.add_argument("--methods", nargs="+", default=["minmax", "percentile:99.99", "mse"], help='calibration methods to compare; "default" omits --method, suffixes "+int8", "+unmerged" and "+pertensor" select INT8 activations, keep BatchNormalization and use the default weight settings')
     parser.add_argument("--images", type=int, default=0, help="number of val images; 0 means all")
     parser.add_argument("--first-image", type=int, default=0, help="skip this many val images")
     parser.add_argument("--calibration-samples", type=int, default=100)
@@ -200,8 +202,6 @@ def main():
     if count <= 0 or args.first_image + count > total:
         parser.error(f"only {total} val images are available")
 
-    failures = {}
-
     def build(name):
         """Return [(graph, variant, path)] for one model."""
         file, digest, kind = MODELS[name]
@@ -216,27 +216,23 @@ def main():
         fold(graphs["original"], graphs["folded"])
         built = []
         for graph, fp32 in graphs.items():
+            if graph == "folded" and args.skip_folded:
+                continue
             check_same_outputs(source, fp32, images[:20])
             built.append((graph, "fp32", fp32))
             proto = onnx.load(fp32).graph
             conv = {n.input[1] for n in proto.node if n.op_type == "Conv"}
             flags = [f for t in proto.initializer if t.name not in conv for f in ("--exclude", t.name)]
-            flags += ["--per-channel", "--symmetric"]
             path = work / f"{name}-{graph}-weight_int8.onnx"
-            command([binary, "quantize", fp32, "-o", path, *flags])
+            command([binary, "quantize", fp32, "-o", path, *PER_CHANNEL, *flags])
             built.append((graph, "weight_int8", path))
             for method in args.methods:
                 path = work / f"{name}-{graph}-{method.replace(':', '_')}.onnx"
-                try:
-                    base, _, kind = method.partition("+")
-                    choice = [] if base == "default" else ["--method", base]
-                    choice += ["--activation-type", kind] if kind else []
-                    command([binary, "calibrate", fp32, "-o", path, "--data", samples, *choice, *flags])
-                except RuntimeError as error:
-                    if KNOWN_FAILURES.get((name, graph), "\0") not in str(error):
-                        raise
-                    failures[f"{name}/{graph}"] = str(error).strip().splitlines()[-1]
-                    break
+                base, *extra = method.split("+")
+                choice = [] if base == "default" else ["--method", base]
+                choice += [flag for e in extra for flag in SUFFIXES[e]]
+                choice += [] if "pertensor" in extra else PER_CHANNEL
+                command([binary, "calibrate", fp32, "-o", path, "--data", samples, *choice, *flags])
                 built.append((graph, f"calibrated_{method}", path))
         return built
 
@@ -282,8 +278,6 @@ def main():
                   f"change={entry.get('top1_change_pp', 0):+.2f}pp [{low:+.2f},{high:+.2f}] "
                   f"size={entry['model_bytes'] / 1e6:.2f}MB median={entry.get('latency_median_ms', float('nan')):.1f}ms "
                   f"blocks={[round(x, 1) for x in entry.get('latency_block_median_range_ms', [])]}", flush=True)
-    for name, reason in failures.items():
-        print(f"known calibration failure: {name}: {reason}")
     report = {"evaluated_at_utc": datetime.now(timezone.utc).isoformat(),
               "data": {"url": DATA_URL, "sha256": DATA_SHA, "seed": SEED, "val_images": count, "first_val_image": args.first_image,
                        "val_images_from_imagenet_val": int(sum(str(n).startswith("ILSVRC2012_val") for n in names[args.first_image:args.first_image + count])),
@@ -295,7 +289,7 @@ def main():
                               "provider": "CPUExecutionProvider", "intra_op_threads": 1,
                               "session_config": CPU_SESSION_CONFIG},
               "binary_sha256": sha256(binary), "source_sha256": {m: MODELS[m][1] for m in args.models},
-              "known_calibration_failures": failures, "results": results}
+              "results": results}
     (root / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 

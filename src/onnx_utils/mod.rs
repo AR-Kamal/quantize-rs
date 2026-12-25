@@ -3,6 +3,8 @@
 //! graph connectivity validation, and quantized-model introspection.
 
 #[cfg(feature = "calibration")]
+mod batch_norm;
+#[cfg(feature = "calibration")]
 mod calibrated;
 pub mod graph_builder;
 #[cfg(feature = "calibration")]

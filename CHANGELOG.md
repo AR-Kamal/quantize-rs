@@ -23,15 +23,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   18.7 ms and SqueezeNet 5.5 ms instead of 13.4 ms, with no measurable accuracy difference.
   Use `--activation-type int8` or `activation_type="int8"` for the old output. Matrix
   calibration still writes INT8. See [activation type](CALIBRATION.md#activation-type).
+- **Behavioral change:** with `--per-channel`, static Conv calibration merges
+  BatchNormalization into the preceding Conv when that is exact. On the tested CPU,
+  MobileNetV2 took 8.6 ms instead of 14.1 ms (FP32 9.9 ms) with no measurable accuracy
+  difference. It is skipped for per-tensor weights, where it can ruin accuracy. Use
+  `--no-fold-batch-norm` or `fold_batch_norm=False` to keep the nodes. `validate` and
+  `benchmark` account for merged nodes. See [BatchNormalization](CALIBRATION.md#batchnormalization).
 - Documented that `mse` and `entropy` choose between five fixed percentiles.
 
 ### Added
 
+- `--no-fold-batch-norm` (CLI) and `fold_batch_norm` (Python).
 - `--activation-type` (CLI), `activation_type` (Python), and `quantize_static_with_options`,
   `StaticQuantizationOptions` and `ActivationType` (Rust).
 - Vision model evaluation (`eval/vision_evaluation.py`) for ResNet-18, MobileNetV2 and
   SqueezeNet on Imagenette. See [results and limitations](eval/VISION_EVALUATION.md),
   including the `minmax` accuracy loss on MobileNetV2 that motivated the new default.
+
+### Fixed
+
+- `calibrate --per-channel` without `--symmetric` (Python `per_channel=True` without
+  `symmetric=True`) wrote models that ONNX Runtime refused to run with its default graph
+  optimizations. Per-channel Conv calibration now always uses symmetric weights.
+- A Conv channel with near-zero weights and a normal bias, as in pruned models, could
+  overflow the INT32 bias in ONNX Runtime. The channel then lost its bias without an error.
+  Calibration now raises such weight scales until the bias fits. Other channels and the
+  evaluated ResNet-18, MobileNetV2 and SqueezeNet models are unchanged.
+- Calibration accepts Dropout in its opset 12+ form, with the ratio as an input. Models such
+  as SqueezeNet previously failed with a tract error. The saved model keeps its Dropout.
 
 ## [0.10.0] - 2026-09-11
 

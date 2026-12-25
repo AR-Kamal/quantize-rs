@@ -75,7 +75,7 @@ quantize_with_calibration(
     input_path, output_path, calibration_data=None, bits=8, per_channel=False,
     method="percentile:99.99", num_samples=100, sample_shape=None, native_int4=False,
     symmetric=False, excluded_layers=None, min_elements=0, layer_bits=None,
-    activation_type="uint8",
+    activation_type="uint8", fold_batch_norm=True,
 )
 ```
 
@@ -92,18 +92,20 @@ quantize_rs.quantize_with_calibration(
 
 This function runs real inference to measure selected Conv activation tensors,
 then inserts activation QuantizeLinear/DequantizeLinear pairs. Conv weights use
-their own ranges. Other operators remain floating point.
+their own ranges. With `per_channel=True`, BatchNormalization directly after a selected
+Conv is merged into it. Other operators remain floating point.
 
 | Parameter | Meaning |
 |-----------|---------|
 | `calibration_data` | Required representative FP32 `.npy` data shaped `[samples,C,H,W]` |
 | `bits` | Must be 8 |
-| `per_channel`, `symmetric` | Weight settings; activations use scalar asymmetric 8-bit parameters |
+| `per_channel`, `symmetric` | Weight settings; `per_channel=True` always uses symmetric weights; activations use scalar asymmetric 8-bit parameters |
 | `method` | `percentile:99.99` (default; `minmax` in 0.10.0), `minmax`, `percentile` (99.9), `percentile:NN`, `entropy`, or `mse` |
 | `excluded_layers` | Conv initializer names to exclude |
 | `min_elements` | Skip smaller Conv weights |
 | `layer_bits` | Conv initializer overrides; only 8 supported |
 | `activation_type` | `uint8` (default) or `int8` (0.10.0 behavior). Weights are always INT8 |
+| `fold_batch_norm` | Merge BatchNormalization into Conv (default). Only applies with `per_channel=True` |
 | `native_int4` | Must be False; use `quantize` for INT4 |
 | `num_samples` | Legacy argument retained for compatibility; unused with data |
 | `sample_shape` | Optional assertion that the supplied dataset has this sample shape |
