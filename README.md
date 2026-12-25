@@ -170,7 +170,7 @@ an NPY file shaped `[samples,C,H,W]`. The model input must be fixed `[1,C,H,W]`.
 Measure accuracy on a separate held-out dataset.
 
 ```bash
-quantize-rs calibrate cnn.onnx --data samples.npy -o cnn_int8.onnx --per-channel --symmetric
+quantize-rs calibrate cnn.onnx --data samples.npy -o cnn_int8.onnx
 ```
 
 The equivalent Python call is:
@@ -180,7 +180,6 @@ import quantize_rs
 
 quantize_rs.quantize_with_calibration(
     "cnn.onnx", "cnn_int8.onnx", calibration_data="samples.npy",
-    per_channel=True, symmetric=True,
 )
 ```
 
@@ -189,8 +188,10 @@ Methods include `minmax`, `percentile`, `percentile:NN`, `entropy`, and `mse`. A
 and `percentile` (99.9) in the CLI. `minmax` can lose a lot of accuracy on MobileNet-style
 models; see the [vision evaluation](eval/VISION_EVALUATION.md) and compare methods on your model.
 Activation ranges come from real inference; weight ranges come from the weights.
-The `symmetric` setting applies to weights, and per-channel weights are always symmetric in
-this workflow. Activations use scalar asymmetric UINT8
+After 0.10.0, `calibrate` and `quantize_with_calibration` use symmetric per-channel weights by
+default; `--per-tensor` (Python: `per_channel=False`) selects one scale per weight tensor, which
+was slower on every evaluated model. Rust callers choose with `QuantConfig::with_per_channel`.
+Activations use scalar asymmetric UINT8
 parameters; `--activation-type int8` (Python: `activation_type="int8"`) restores the signed
 activations written by 0.10.0. With per-channel weights, BatchNormalization is
 [merged into Conv](CALIBRATION.md#batchnormalization). Missing data and unsupported layouts return errors.

@@ -143,11 +143,13 @@ fn quantize(
 /// sample_shape, when supplied, must match the supplied dataset.
 /// method is minmax, percentile, percentile:NN, entropy or mse.
 /// activation_type is uint8 or int8; weights are always int8.
+/// per_channel=False uses one scale per weight tensor and is usually slower.
+/// symmetric only matters then; per-channel weights are always symmetric.
 /// fold_batch_norm merges BatchNormalization into Conv; it needs per_channel=True.
 #[cfg(feature = "calibration")]
 #[pyfunction]
 #[pyo3(signature = (
-    input_path, output_path, calibration_data=None, bits=8, per_channel=false,
+    input_path, output_path, calibration_data=None, bits=8, per_channel=true,
     method="percentile:99.99", num_samples=100, sample_shape=None, native_int4=false,
     symmetric=false, excluded_layers=None, min_elements=0, layer_bits=None,
     activation_type="uint8", fold_batch_norm=true,

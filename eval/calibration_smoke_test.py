@@ -144,11 +144,16 @@ def main():
         assert default.read_bytes() == (root / "percentile_99.99.onnx").read_bytes()
         assert default.read_bytes() != (root / "minmax.onnx").read_bytes()
         # Every weight setting must run in ORT; asymmetric per-channel weights once did not.
-        for name, flags in [("per_channel_only", ["--per-channel"]), ("symmetric_only", ["--symmetric"]), ("no_weight_flags", [])]:
+        for name, flags in [("per_channel_only", ["--per-channel"]), ("no_weight_flags", []),
+                            ("per_tensor", ["--per-tensor"]), ("per_tensor_symmetric", ["--per-tensor", "--symmetric"])]:
             path = root / f"{name}.onnx"
             run(args.binary, "calibrate", src, "--data", data, "-o", path, *flags)
             check_accuracy(src, path, held_out)
-        assert default.read_bytes() == (root / "per_channel_only.onnx").read_bytes()
+        for name in ["per_channel_only", "no_weight_flags"]:
+            assert default.read_bytes() == (root / f"{name}.onnx").read_bytes(), name
+        for name in ["per_tensor", "per_tensor_symmetric"]:
+            scales = next(t for t in onnx.load(root / f"{name}.onnx").graph.initializer if t.name == "first.weight_scale")
+            assert numpy_helper.to_array(scales).size == 1, name
         signed = root / "signed.onnx"
         run(args.binary, "calibrate", src, "--data", data, "-o", signed, "--per-channel", "--symmetric", "--activation-type", "int8")
         for path, expected in [(default, TensorProto.UINT8), (signed, TensorProto.INT8)]:
@@ -162,8 +167,8 @@ def main():
         print("[check] BatchNormalization merged into Conv", flush=True)
         bn_src = root / "bn.onnx"
         build_batch_norm_model(bn_src)
-        for name, flags, remaining in [("bn_merged", ["--per-channel"], 0), ("bn_kept", ["--per-channel", "--no-fold-batch-norm"], 2),
-                                       ("bn_per_tensor", [], 2)]:
+        for name, flags, remaining in [("bn_merged", [], 0), ("bn_kept", ["--no-fold-batch-norm"], 2),
+                                       ("bn_per_tensor", ["--per-tensor"], 2)]:
             path = root / f"{name}.onnx"
             run(args.binary, "calibrate", bn_src, "--data", data, "-o", path, "--symmetric", *flags)
             operators = [n.op_type for n in onnx.load(path).graph.node]
@@ -176,7 +181,7 @@ def main():
         # The merged bias of a dead channel once overflowed INT32 in ORT and vanished without an error.
         dead_src = root / "dead.onnx"
         build_batch_norm_model(dead_src, dead_channel=True)
-        for name, flags in [("dead_merged", ["--per-channel"]), ("dead_kept", ["--per-channel", "--no-fold-batch-norm"])]:
+        for name, flags in [("dead_merged", []), ("dead_kept", ["--no-fold-batch-norm"]), ("dead_per_tensor", ["--per-tensor"])]:
             path = root / f"{name}.onnx"
             run(args.binary, "calibrate", dead_src, "--data", data, "-o", path, *flags)
             check_accuracy(dead_src, path, held_out)
@@ -196,6 +201,9 @@ def main():
             import quantize_rs
             quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True)
             assert dst.read_bytes() == (root / "percentile_99.99.onnx").read_bytes()
+            for per_channel, expected in [({}, "no_weight_flags"), ({"per_channel": False}, "per_tensor")]:
+                quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), **per_channel)
+                assert dst.read_bytes() == (root / f"{expected}.onnx").read_bytes(), expected
             quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True,
                                                  activation_type="int8")
             assert dst.read_bytes() == signed.read_bytes()

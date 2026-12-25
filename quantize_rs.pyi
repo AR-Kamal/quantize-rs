@@ -75,6 +75,8 @@ def quantize_with_calibration(
     method (default "percentile:99.99"): "minmax", "percentile" (99.9),
     "percentile:NN", "entropy" or "mse".
     activation_type: "uint8" (default) or "int8"; weights are always INT8.
+    per_channel (default True) uses one symmetric scale per Conv output channel.
+    False uses one scale per tensor, asymmetric unless symmetric is True.
     fold_batch_norm (default True) merges BatchNormalization into Conv when
     per_channel is True; it has no effect otherwise.
     """

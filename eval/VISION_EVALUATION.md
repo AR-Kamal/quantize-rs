@@ -83,10 +83,11 @@ by ONNX Runtime and is not part of the record.
 ## Per-channel and per-tensor weights
 
 [Full record](results/vision-weight-settings-cpu.json): all three models as converted, on the
-same 2,625 images, with `--per-channel` and with no weight options. Without options, weights are
-per-tensor and asymmetric, and BatchNormalization is not merged.
+same 2,625 images. Per-tensor weights are asymmetric and BatchNormalization is not merged; that
+was the default when this was measured. Per-channel is now the default, and `--per-tensor`
+selects the other.
 
-| Model | FP32 | No weight options | `--per-channel` | Per-channel minus no options, top-1 points |
+| Model | FP32 | Per-tensor | Per-channel | Per-channel minus per-tensor, top-1 points |
 |-------|------|------|------|------|
 | ResNet-18 | 75.31%, 32.4 ms | 75.62%, 15.9 ms | 75.24%, **13.5 ms** | -0.38 [-1.07, +0.30] |
 | MobileNetV2 | 78.21%, 9.7 ms | 75.28%, 17.2 ms | 76.00%, **8.4 ms** | +0.72 [-0.53, +1.98] |
@@ -94,7 +95,7 @@ per-tensor and asymmetric, and BatchNormalization is not merged.
 
 Per-channel was faster on all three models, and only with it did MobileNetV2 beat FP32. It was
 not more accurate overall: SqueezeNet lost slightly, and the other two differences are within
-their intervals.
+their intervals. The default was changed for the speed.
 
 ## Findings
 

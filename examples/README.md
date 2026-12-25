@@ -19,7 +19,7 @@ curl -L -o resnet18-v1-7.onnx https://github.com/onnx/models/raw/main/validated/
 ```bash
 cargo run --example basic_quantization
 cargo run --example batch_quantize
-cargo run --example activation_calibration -- --model model.onnx --calibration-data samples.npy --per-channel
+cargo run --example activation_calibration -- --model model.onnx --calibration-data samples.npy
 cargo run --example validate_real_model -- --bits 8 --per-channel model.onnx
 ```
 
@@ -38,7 +38,7 @@ Iterates over multiple model files and quantizes each one using the same model-a
 Static INT8 Conv calibration using representative `.npy` samples. Requires
 opset >= 13 and one fixed FP32 NCHW input with batch 1. Weights use their own
 ranges, and activation QDQ uses observed tensor statistics. Accepts `--model`,
-`--calibration-data`, `--output`, `--bits 8`, and `--per-channel`. Missing data is
+`--calibration-data`, `--output`, `--bits 8`, and `--per-tensor`. Missing data is
 an error; the example no longer generates random samples or promises an accuracy
 improvement. See [CALIBRATION.md](../CALIBRATION.md).
 
