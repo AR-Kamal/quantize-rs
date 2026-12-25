@@ -19,7 +19,7 @@ Smaller model files do not guarantee faster inference. Accuracy, execution
 precision, and memory use depend on the model, runtime, and hardware. See the
 [recorded evaluations](#evaluation-results) for measured results and limitations.
 
-These examples describe the **0.10 API**. See the [changelog](CHANGELOG.md) for
+These examples describe the **0.11 API**. See the [changelog](CHANGELOG.md) for
 version history and migration notes.
 
 > **Scope:** quantize-rs is designed and validated primarily for
@@ -73,7 +73,7 @@ See the [Python API reference](README_PYTHON.md) for installation and usage deta
 
 ```toml
 [dependencies]
-quantize-rs = "0.10"
+quantize-rs = "0.11"
 ```
 
 The `calibration` feature is enabled by default. Disable default features for a
@@ -183,12 +183,12 @@ quantize_rs.quantize_with_calibration(
 )
 ```
 
-Methods include `minmax`, `percentile`, `percentile:NN`, `entropy`, and `mse`. After
-0.10.0 the default is `percentile:99.99`; in 0.10.0 it was `minmax` in Python and Rust
+Methods include `minmax`, `percentile`, `percentile:NN`, `entropy`, and `mse`. Since
+0.11.0 the default is `percentile:99.99`; in 0.10.0 it was `minmax` in Python and Rust
 and `percentile` (99.9) in the CLI. `minmax` can lose a lot of accuracy on MobileNet-style
 models; see the [vision evaluation](eval/VISION_EVALUATION.md) and compare methods on your model.
 Activation ranges come from real inference; weight ranges come from the weights.
-After 0.10.0, `calibrate` and `quantize_with_calibration` use symmetric per-channel weights by
+Since 0.11.0, `calibrate` and `quantize_with_calibration` use symmetric per-channel weights by
 default; `--per-tensor` (Python: `per_channel=False`) selects one scale per weight tensor, which
 was slower on every evaluated model. Rust callers choose with `QuantConfig::with_per_channel`.
 Activations use scalar asymmetric UINT8
@@ -196,8 +196,9 @@ parameters; `--activation-type int8` (Python: `activation_type="int8"`) restores
 activations written by 0.10.0. With per-channel weights, BatchNormalization is
 [merged into Conv](CALIBRATION.md#batchnormalization). Missing data and unsupported layouts return errors.
 
-The **0.10 calibration behavior differs from 0.9**: it inserts activation QDQ and
-requires representative data. See [the calibration contract and migration](CALIBRATION.md).
+**Calibration in 0.11 writes different models than 0.10** with the same command; the
+[changelog](CHANGELOG.md) lists how to keep each earlier setting. Since 0.10, calibration
+inserts activation QDQ and requires representative data. See [the calibration contract and migration](CALIBRATION.md).
 INT4 and mixed precision belong to the weight-only path.
 
 For restricted matrix graphs, use `calibrate-matrix` with FP32 data shaped
@@ -263,7 +264,7 @@ configuration-file workflows.
 ## Evaluation results
 
 These are recorded CPU measurements with **ONNX Runtime 1.22.1**, not predictions
-for other hardware, runtime versions, or models. Both quantized runs in this table
+for other hardware, runtime versions, or models. The MNIST and GPT-2 runs in the first table
 were slower than their FP32 baselines on the measured machine.
 
 | Evaluation | Recorded quality | Model file size | Full report |
@@ -271,8 +272,17 @@ were slower than their FP32 baselines on the measured machine.
 | MNIST CNN, calibrated Conv INT8 | 98.91% top-1 vs 98.90% FP32 on 10,000 test images | 18,172 vs 26,143 bytes | [CNN methodology and results](eval/CNN_EVALUATION.md) |
 | GPT-2, symmetric per-channel weight INT8 | 37.2634 perplexity vs 36.6704 FP32 on a fixed 32,768-token prefix | 56.68% smaller | [GPT-2 coverage and results](eval/GPT2_EVALUATION.md) |
 
-The [vision evaluation](eval/VISION_EVALUATION.md) covers calibrated ResNet-18,
-MobileNetV2 and SqueezeNet, including cases that lose accuracy or fail.
+Calibrated vision models with the 0.11 defaults, on 2,625 Imagenette images and one x64 CPU
+with VNNI. All three ran faster than FP32; MobileNetV2 lost about two points of accuracy:
+
+| Model | FP32 top-1, latency | Calibrated top-1, latency |
+|-------|---------------------|---------------------------|
+| ResNet-18 | 75.31%, 32.4 ms | 75.24%, 13.5 ms |
+| MobileNetV2 | 78.21%, 9.7 ms | 76.00%, 8.4 ms |
+| SqueezeNet | 59.66%, 7.0 ms | 58.55%, 4.8 ms |
+
+Compare the two columns only; the test set makes absolute accuracy incomparable to published
+numbers. See the [vision evaluation](eval/VISION_EVALUATION.md) for methods and limits.
 
 The reports include dataset scope, model hashes, runtime settings, latency,
 process memory, and reproduction commands. They establish bounded regression

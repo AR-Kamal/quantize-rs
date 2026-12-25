@@ -97,7 +97,7 @@ unless `symmetric` is set. BatchNormalization is then not merged. In Rust, `Quan
 shared with weight-only quantization and stays per-tensor unless you call
 `with_per_channel(true)`, as in the example above.
 
-**Changed after 0.10.0:** the CLI and Python defaults were asymmetric per-tensor weights.
+**Changed in 0.11.0:** the CLI and Python defaults were asymmetric per-tensor weights.
 
 ## Choosing a method
 
@@ -111,7 +111,7 @@ shared with weight-only quantization and stays per-tensor unless you call
 No method was best on every model in the [vision evaluation](eval/VISION_EVALUATION.md).
 Compare at least the default and `minmax` on held-out data for your model.
 
-**Changed after 0.10.0:** the default was `minmax` in Python and Rust and `percentile`
+**Changed in 0.11.0:** the default was `minmax` in Python and Rust and `percentile`
 (99.9) in the CLI. Pass `minmax` or `percentile:99.9` explicitly to keep earlier results.
 `calibrate-matrix` and `quantize_static_matrix` still default to `minmax`.
 
@@ -122,7 +122,7 @@ with INT8; only the stored integers are shifted by 128. ONNX Runtime on x64 left
 nodes in FP32 with INT8 activations, and ran all of them on integers with UINT8. See the
 [measurements](eval/VISION_EVALUATION.md#unsigned-activations).
 
-**Changed after 0.10.0:** 0.10.0 always wrote INT8 activations. To keep them, use
+**Changed in 0.11.0:** 0.10.0 always wrote INT8 activations. To keep them, use
 `--activation-type int8`, `activation_type="int8"` in Python, or in Rust:
 
 ```rust
@@ -151,7 +151,7 @@ Merging is skipped with per-tensor weights. It scales each weight channel separa
 one shared scale then fits poorly: in a test on 800 images, MobileNetV2 with per-tensor
 weights fell from 71.75% to 42.88% top-1 when merged.
 
-**Changed after 0.10.0:** 0.10.0 never merged. Use `--no-fold-batch-norm`,
+**Changed in 0.11.0:** 0.10.0 never merged. Use `--no-fold-batch-norm`,
 `fold_batch_norm=False` in Python, or
 `StaticQuantizationOptions::default().with_fold_batch_norm(false)` in Rust to keep the nodes.
 

@@ -79,3 +79,8 @@ gemini*.md
 RELEASE_v0.9_TODO.md
 RELEASE_v0.10.0.md
 RELEASING.md
+
+CLAUDE.local.md
+.kilo
+
+/*.npy

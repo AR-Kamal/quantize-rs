@@ -24,7 +24,7 @@ For source builds, use Rust 1.88+ and an active virtual environment. Follow the
 [checkout and build instructions](https://github.com/AR-Kamal/quantize-rs/blob/master/README.md#build-this-checkout), including
 `maturin develop --locked --release --features python`.
 
-This reference describes the **0.10 API**. Calibration behavior changed from 0.9;
+This reference describes the **0.11 API**. Calibration defaults changed from 0.10;
 see [migration details](https://github.com/AR-Kamal/quantize-rs/blob/master/CALIBRATION.md) and the [changelog](https://github.com/AR-Kamal/quantize-rs/blob/master/CHANGELOG.md).
 The experimental [matrix activation path](https://github.com/AR-Kamal/quantize-rs/blob/master/MATRIX_CALIBRATION.md) is a Rust/CLI API;
 Python activation calibration remains Conv-only.
