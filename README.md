@@ -273,7 +273,8 @@ were slower than their FP32 baselines on the measured machine.
 | GPT-2, symmetric per-channel weight INT8 | 37.2634 perplexity vs 36.6704 FP32 on a fixed 32,768-token prefix | 56.68% smaller | [GPT-2 coverage and results](eval/GPT2_EVALUATION.md) |
 
 Calibrated vision models with the 0.11 defaults, on 2,625 Imagenette images and one x64 CPU
-with VNNI. All three ran faster than FP32; MobileNetV2 lost about two points of accuracy:
+with VNNI. All three ran faster than FP32 with one thread; MobileNetV2 lost about two points of
+accuracy:
 
 | Model | FP32 top-1, latency | Calibrated top-1, latency |
 |-------|---------------------|---------------------------|

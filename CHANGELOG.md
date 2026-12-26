@@ -11,8 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 This version makes calibrated vision models faster and lets common CNN exports be calibrated
 as they are. With the new defaults, ResNet-18, MobileNetV2 and SqueezeNet all ran faster than
-FP32 on the tested x64 CPU. **Calibrating the same model again gives a different result than
-0.10.0.** See the [vision report](eval/VISION_EVALUATION.md) for measurements and limits.
+FP32 with one thread on the tested x64 CPU. **Calibrating the same model again gives a different
+result than 0.10.0.** See the [vision report](eval/VISION_EVALUATION.md) for measurements and
+limits.
 
 ### Changed
 

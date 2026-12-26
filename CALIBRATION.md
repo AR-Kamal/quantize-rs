@@ -87,10 +87,11 @@ fn main() -> Result<(), quantize_rs::QuantizeError> {
 
 ## Weight scales
 
-The CLI and Python use one symmetric scale per Conv output channel. On ResNet-18, MobileNetV2
-and SqueezeNet this was faster than one scale per tensor, and only then did MobileNetV2 beat
-FP32. It is mainly a speed choice: accuracy was not better overall, and SqueezeNet lost 0.76
-points. See the [measurements](eval/VISION_EVALUATION.md#per-channel-and-per-tensor-weights).
+The CLI and Python use one symmetric scale per Conv output channel. With one thread, this was
+faster than one scale per tensor on ResNet-18, MobileNetV2 and SqueezeNet, and only then did
+MobileNetV2 beat FP32. It is mainly a speed choice: accuracy was not better overall, and
+SqueezeNet lost 0.76 points. See the
+[measurements](eval/VISION_EVALUATION.md#per-channel-and-per-tensor-weights).
 
 `--per-tensor`, or `per_channel=False` in Python, uses one scale per weight tensor, asymmetric
 unless `symmetric` is set. BatchNormalization is then not merged. In Rust, `QuantConfig` is
