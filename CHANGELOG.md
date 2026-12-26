@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Weight-only quantization now returns an error and writes no file when a model needs a newer
+  opset but contains an operator that cannot be converted to it. It previously wrote a file that
+  ONNX Runtime refuses or that gives wrong results. Few models are affected; see
+  [older opsets](OPERATOR_QUANTIZATION.md#older-opsets).
+
+### Fixed
+
+- `--native-int4` (`native_int4=True`) wrote files that ONNX Runtime refused to open, while the
+  tool reported success, for models below opset 18 that use `ReduceMean` or a related operator
+  with axes. This includes GPT-2, MNASNet and ShuffleNetV2. Versions 0.8.0 to 0.11.0 are affected.
+- Raising a model's opset now converts every operator that changed between opset 7 and 21.
+  Per-tensor weights need opset 10, per-channel weights 13 and native INT4 21. Operators such as
+  `Unsqueeze`, `Squeeze`, `Split`, `Clip`, `Pad`, `Slice`, `Resize` and `Upsample` previously kept
+  their old form, and ONNX Runtime refused the file.
+- Some older models opened but gave wrong numbers after their opset was raised: `Softmax`,
+  `LogSoftmax` and `Hardmax` on an axis other than the last (below opset 13, with per-channel
+  weights or native INT4), and `RoiAlign` (below opset 16, with native INT4). Quantize such models
+  again. PyTorch exports always use the last axis for `Softmax`.
+
 ## [0.11.0] - 2026-12-26
 
 This version makes calibrated vision models faster and lets common CNN exports be calibrated

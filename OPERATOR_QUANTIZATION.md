@@ -54,6 +54,34 @@ The policy follows [ONNX MatMul](https://onnx.ai/onnx/operators/onnx__MatMul.htm
 - Selection is not full ONNX schema validation, model-wide integer computation,
   or a guarantee of Transformer accuracy or runtime acceleration.
 
+## Older opsets
+
+Saving raises the model's opset when the quantized weights need it: to 10 for
+per-tensor weights, 13 for per-channel weights and 21 for native INT4. ONNX changed
+some operators along the way, so saving converts them too:
+
+- Attributes that became inputs, such as the axes of ReduceMean, Squeeze and
+  Unsqueeze, the limits of Clip, and the settings of Slice, Pad, Split and TopK.
+- Softmax, LogSoftmax and Hardmax, which treated all dimensions from the axis on as
+  one before opset 13. Unless the model shows that this makes no difference, saving
+  adds Shape, Flatten and Reshape nodes around them.
+- Nearest-neighbor Resize, which before opset 11 rounded one way on an axis that
+  shrinks and the other way on one that grows. If a node may do both, or computes its
+  scales while running, saving splits it into two and adds Max and Min nodes.
+- Upsample, Scatter, RoiAlign, GridSample and DFT, which were renamed or changed
+  their defaults.
+
+These cannot be converted. Saving returns an error and writes no file:
+
+- Scan below opset 9.
+- BatchNormalization in training mode, or with `spatial=0`.
+- Dropout below opset 12 if something uses its mask output.
+- GroupNormalization below opset 21.
+
+An error is returned only if the change lies between the model's opset and the one
+the weights need, so per-tensor weights may still work. Models below opset 7 are not
+covered; ONNX Runtime does not support them either.
+
 ## API compatibility and migration
 
 No fields were added to `QuantConfig`, `WeightTensor`, or `QdqWeightInput`.

@@ -1437,6 +1437,90 @@ fn test_load_quantized_info_preserves_all_per_channel_values() {
     assert_eq!(info.zero_points, zero_points);
 }
 
+/// A Conv model whose output goes through `node`, plus its INT4 weight.
+fn build_int4_input(
+    opset: i64,
+    node: NodeProto,
+    dir: &tempfile::TempDir,
+) -> (OnnxModel, Vec<QdqWeightInput>) {
+    let mut proto = build_minimal_model(&[0.5; 16], &[4, 4]);
+    proto.opset_import[0].version = opset;
+    let graph = proto.graph.as_mut().unwrap();
+    graph.node[0].output = vec!["conv_out".to_string()];
+    graph.node.push(NodeProto {
+        input: vec!["conv_out".to_string()],
+        ..node
+    });
+    let path = write_model_to_tempfile(&proto, dir, "model.onnx");
+    let model = OnnxModel::load(path).unwrap();
+    let quantizer = Quantizer::new(QuantConfig {
+        bits: 4,
+        ..Default::default()
+    });
+    let weights = model.select_weights(&QuantConfig::default()).unwrap();
+    let quantized = quantizer.quantize_selected_weights(&weights).unwrap();
+    (model, quantized.into_iter().map(|w| w.qdq).collect())
+}
+
+/// ReduceMean takes its axes as an input from opset 18, so native INT4 must convert it.
+#[test]
+fn native_int4_converts_operators_that_changed_by_opset_21() {
+    use quantize_rs::onnx_proto::{attribute_proto::AttributeType, AttributeProto};
+    let dir = tempfile::tempdir().unwrap();
+    let mean = NodeProto {
+        op_type: "ReduceMean".to_string(),
+        output: vec!["output".to_string()],
+        attribute: vec![AttributeProto {
+            name: "axes".to_string(),
+            r#type: AttributeType::Ints as i32,
+            ints: vec![2, 3],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (mut model, weights) = build_int4_input(17, mean, &dir);
+    let output = dir.path().join("native.onnx");
+    let options = SaveOptions::default().with_native_int4(true);
+    model
+        .save_quantized_with_options(&weights, &output, options)
+        .unwrap();
+
+    let saved = reload_proto(&output);
+    assert_eq!(get_default_opset(&saved), 21);
+    let graph = saved.graph.unwrap();
+    let mean = graph.node.iter().find(|n| n.op_type == "ReduceMean");
+    let mean = mean.unwrap();
+    assert!(mean.attribute.is_empty(), "axes is no longer an attribute");
+    let axes = graph.initializer.iter().find(|t| t.name == mean.input[1]);
+    assert_eq!(axes.unwrap().int64_data, [2, 3]);
+}
+
+/// An operator that cannot be converted must fail before an existing file is replaced.
+#[test]
+fn native_int4_refuses_unconvertible_models_and_keeps_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    // Before opset 14, extra outputs mean training mode.
+    let training = NodeProto {
+        op_type: "BatchNormalization".to_string(),
+        output: vec!["output".to_string(), "running_mean".to_string()],
+        ..Default::default()
+    };
+    let (mut model, weights) = build_int4_input(13, training, &dir);
+    let output = dir.path().join("native.onnx");
+    std::fs::write(&output, b"existing output").unwrap();
+    let options = SaveOptions::default().with_native_int4(true);
+    let error = model
+        .save_quantized_with_options(&weights, &output, options)
+        .unwrap_err();
+    assert!(matches!(error, QuantizeError::GraphTransform { .. }));
+    assert_eq!(std::fs::read(&output).unwrap(), b"existing output");
+    assert_eq!(count_orphan_tmp_files(dir.path()), 0);
+
+    // The same model is fine when no opset change is needed.
+    model.save_quantized(&weights, &output).unwrap();
+    assert_eq!(get_default_opset(&reload_proto(&output)), 13);
+}
+
 /// Without native_int4, INT4 weights are widened to INT8 (backward compat).
 #[test]
 fn test_int4_without_native_flag_still_widens_to_int8() {

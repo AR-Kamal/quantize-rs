@@ -9,6 +9,7 @@ mod calibrated;
 pub mod graph_builder;
 #[cfg(feature = "calibration")]
 mod matrix_calibrated;
+mod opset;
 mod selection;
 pub use selection::SelectedWeight;
 // Internal QDQ node-construction helpers. Kept crate-private: they traffic in
@@ -394,20 +395,12 @@ impl OnnxModel {
             .map(|g| g.output.iter().map(|o| o.name.clone()).collect())
             .unwrap_or_default();
 
-        // Default-domain opset (empty domain string) — what actually governs
-        // operator compatibility.  `model_version` is usually 0 and unhelpful.
-        let opset_version = self
-            .proto
-            .opset_import
-            .iter()
-            .find(|o| o.domain.is_empty())
-            .map(|o| o.version)
-            .unwrap_or(0);
-
         ModelInfo {
             name: graph.map(|g| g.name.clone()).unwrap_or_default(),
             version: self.proto.model_version,
-            opset_version,
+            // The default-domain opset is what actually governs operator
+            // compatibility.  `model_version` is usually 0 and unhelpful.
+            opset_version: opset::opset_version(&self.proto),
             num_nodes: graph.map(|g| g.node.len()).unwrap_or(0),
             inputs,
             outputs,
@@ -662,6 +655,13 @@ impl OnnxModel {
     /// Enabling [`SaveOptions::native_int4`] for INT4 weights bumps the
     /// required opset to 21 automatically.
     ///
+    /// ### Models with an older opset
+    ///
+    /// Per-tensor weights need opset 10, per-channel weights 13 and native INT4 21.
+    /// If the model declares less, its opset is raised and the operators that changed
+    /// on the way are converted.  If one cannot be converted, this returns an error
+    /// and writes nothing.
+    ///
     /// ### Fields not preserved on save
     ///
     /// quantize-rs models a subset of the ONNX schema, so re-encoding drops any
@@ -679,7 +679,7 @@ impl OnnxModel {
         options: SaveOptions,
     ) -> Result<()> {
         let path = path.as_ref();
-        use graph_builder::{apply_qdq_transform_with_options, ensure_opset_version};
+        use graph_builder::apply_qdq_transform_with_options;
 
         // Empty input list means "no quantization requested".  Treat this as
         // an error rather than silently bumping the opset and wiping any
@@ -725,7 +725,7 @@ impl OnnxModel {
         } else {
             10
         };
-        ensure_opset_version(&mut self.proto, min_opset);
+        opset::ensure_opset_version(&mut self.proto, min_opset)?;
 
         // --- 2. Persist per-weight bits in model metadata ---
         // Drop any prior `quantize_rs.bits.*` entries before re-emitting so

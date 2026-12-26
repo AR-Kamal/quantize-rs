@@ -12,7 +12,8 @@ See [CALIBRATION.md](CALIBRATION.md) for its precise restrictions and migration.
 | `src/quantization/mod.rs` | Shared INT8/INT4 math, explicit per-channel axes, packing, filtering and parallel weight quantization |
 | `src/onnx_utils/selection.rs` | Direct operator weight roles, inferred axes and shared-use validation |
 | `src/onnx_utils/mod.rs` | ONNX loading, metadata, initializer extraction, QDQ introspection and atomic saving |
-| `src/onnx_utils/graph_builder.rs` | Weight QDQ transform, connectivity validation and opset migration |
+| `src/onnx_utils/graph_builder.rs` | Weight QDQ transform and connectivity validation |
+| `src/onnx_utils/opset.rs` | Raising the opset and converting the operators that changed |
 | `src/onnx_utils/calibrated.rs` | Static Conv eligibility, activation QDQ insertion, collision-free activation names and transactional candidate transform |
 | `src/onnx_utils/batch_norm.rs` | Merging BatchNormalization into per-channel Conv weights before calibration |
 | `src/onnx_utils/matrix_calibrated.rs` | Experimental MatMul/Gemm eligibility, fixed `[1,K]` input validation and calibration planning |
@@ -37,6 +38,7 @@ OnnxModel::load
   -> filter and parallel quantization using each weight's own values
   -> QdqWeightInput blocks
   -> save_quantized_with_options
+  -> raise the opset if the weights need it, converting operators that changed
   -> weight DequantizeLinear nodes and atomic file replacement
 ```
 
@@ -149,6 +151,9 @@ operators explicitly. The Conv entry point still selects Conv only. See
   real inference. `eval/matrix_calibration_smoke_test.py` verifies held-out output
   error, runtime parity, integer kernels and documented fan-out fusion limits.
 - `eval/ort_smoke_test.py` executes four weight-only storage configurations in ORT.
+- `eval/opset_upgrade_smoke_test.py` raises the opset of a small model for every operator
+  that changed between opset 7 and 21 and compares the outputs in ORT. It reads the ONNX
+  schemas and fails if an operator that changed has no test.
 - `eval/calibration_smoke_test.py` checks static Conv output accuracy on held-out
   synthetic samples with ORT optimizations enabled and disabled, all four range
   methods, CLI reports and Python API parity.

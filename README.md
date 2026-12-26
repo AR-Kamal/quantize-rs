@@ -48,6 +48,11 @@ INT4 values use INT8 storage by default. Enable `--native-int4` or
 runtime support for INT4 DequantizeLinear at opset 21. Total file size includes
 scales, zero points, graph metadata, and tensors that remain FP32.
 
+Per-tensor weights need opset 10, per-channel weights 13, and native INT4 21. For an
+older model, saving raises the opset and converts the operators that changed. If one
+cannot be converted, you get an error and no file. See
+[older opsets](OPERATOR_QUANTIZATION.md#older-opsets).
+
 ## Installation
 
 ### Command line

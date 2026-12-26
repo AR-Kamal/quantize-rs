@@ -327,8 +327,9 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
     let num_dq_nodes = quantized_model.count_nodes_by_op("DequantizeLinear");
     let num_q_nodes = quantized_model.count_nodes_by_op("QuantizeLinear");
     let merged = merged_batch_norms(&original_model, &quantized_model);
+    let added = added_upgrade_nodes(&original_model, &quantized_model);
     let expected_quantized_nodes = if is_qdq {
-        (original_info.num_nodes + num_dq_nodes + num_q_nodes).saturating_sub(merged)
+        (original_info.num_nodes + num_dq_nodes + num_q_nodes + added).saturating_sub(merged)
     } else {
         original_info.num_nodes
     };
@@ -455,6 +456,19 @@ const BATCH_NORM_PARAMETERS: usize = 4;
 fn merged_batch_norms(original: &OnnxModel, quantized: &OnnxModel) -> usize {
     let count = |m: &OnnxModel| m.count_nodes_by_op("BatchNormalization");
     count(original).saturating_sub(count(quantized))
+}
+
+/// Nodes added to keep the old meaning of Softmax and Resize when the opset was raised.
+fn added_upgrade_nodes(original: &OnnxModel, quantized: &OnnxModel) -> usize {
+    if original.info().opset_version >= 13 || quantized.info().opset_version < 13 {
+        return 0;
+    }
+    // Upsample is counted because it becomes Resize.
+    let added = [
+        "Shape", "Flatten", "Reshape", "Max", "Min", "Resize", "Upsample",
+    ];
+    let count = |m: &OnnxModel| -> usize { added.iter().map(|op| m.count_nodes_by_op(op)).sum() };
+    count(quantized).saturating_sub(count(original))
 }
 
 #[cfg(feature = "calibration")]
@@ -621,16 +635,20 @@ pub fn validate(
     let merged = merged_batch_norms(&original_model, &quantized_model);
 
     if is_qdq {
+        let added = added_upgrade_nodes(&original_model, &quantized_model);
         let expected_nodes =
-            (original_info.num_nodes + num_dq_nodes + num_q_nodes).saturating_sub(merged);
+            (original_info.num_nodes + num_dq_nodes + num_q_nodes + added).saturating_sub(merged);
         if merged > 0 {
             phuman!("  {merged} BatchNormalization nodes merged into Conv");
+        }
+        if added > 0 {
+            phuman!("  {added} nodes added to keep Softmax or Resize unchanged at the new opset");
         }
         if quantized_info.num_nodes == expected_nodes {
             phuman!(
                 "✓ Node count: {} ({} original + {} Q/DQ nodes)",
                 quantized_info.num_nodes,
-                original_info.num_nodes - merged,
+                original_info.num_nodes + added - merged,
                 num_dq_nodes + num_q_nodes
             );
         } else {
@@ -638,7 +656,7 @@ pub fn validate(
                 "⚠  Node count: {} (expected {} = {} + {} Q/DQ nodes)",
                 quantized_info.num_nodes,
                 expected_nodes,
-                original_info.num_nodes.saturating_sub(merged),
+                (original_info.num_nodes + added).saturating_sub(merged),
                 num_dq_nodes + num_q_nodes
             );
         }

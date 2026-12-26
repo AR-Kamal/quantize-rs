@@ -121,6 +121,8 @@ jobs:
         run: python -m pip install --upgrade pip onnx onnxruntime numpy psutil
       - name: ORT execution smoke test
         run: python eval/ort_smoke_test.py --binary ./target/debug/quantize-rs
+      - name: Operators keep their results when the opset is raised
+        run: python eval/opset_upgrade_smoke_test.py --binary ./target/debug/quantize-rs
       - name: Evaluation regression tests (offline)
         run: python -m unittest discover -s eval -p 'test_*.py' -v
       - name: Build and install Python wheel for runtime checks
