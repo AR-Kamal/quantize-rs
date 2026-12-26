@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-26
+
 ### Changed
 
 - Weight-only quantization now returns an error and writes no file when a model needs a newer

@@ -5,7 +5,7 @@ build-backend = "maturin"
  
 [project]
 name = "quantization-rs"
-version = "0.11.0"
+version = "0.11.1"
 description = "Neural network quantization toolkit for ONNX models"
 readme = "README_PYTHON.md"
 # Matches the abi3-py39 wheel tag (Cargo's pyo3 `abi3-py39`); a 3.8 interpreter

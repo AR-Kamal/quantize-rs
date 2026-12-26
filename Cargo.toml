@@ -1,6 +1,6 @@
 [package]
 name = "quantize-rs"
-version = "0.11.0"
+version = "0.11.1"
 edition = "2021"
 # Minimum supported Rust version. Our own code needs 1.88 (`slice::as_chunks`),
 # also required by `time` — a build-dependency pulled in
