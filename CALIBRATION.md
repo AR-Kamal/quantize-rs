@@ -382,25 +382,34 @@ and [ONNX Runtime static quantization](https://onnxruntime.ai/docs/performance/m
 
 ## CPU runtime precision
 
-For static INT8 models on the ONNX Runtime CPU provider, use:
+Whether ONNX Runtime needs an extra option for a calibrated model depends on the CPU:
+
+- **x64 CPUs with VNNI, and ARM:** run the model with the default settings. Intel Core CPUs have
+  VNNI since the 11th generation, Intel Xeon since Cascade Lake and AMD CPUs since Zen 4.
+- **x64 CPUs without VNNI:** set `session.x64quantprecision`. Otherwise, large sums overflow in
+  ONNX Runtime's fast kernels, and the outputs are wrong. On an emulated CPU of this kind, the
+  output error of a SqueezeNet rose from 2% to 15% without the option.
 
 ```python
 import onnxruntime as ort
 
 options = ort.SessionOptions()
-options.add_session_config_entry("session.x64quantprecision", "1")
+options.add_session_config_entry("session.x64quantprecision", "1")  # only without VNNI
 session = ort.InferenceSession("calibrated.onnx", options, providers=["CPUExecutionProvider"])
 ```
 
-On AVX2/AVX512 x64 CPUs without VNNI, ORT can run either activation type with U8S8
-kernels whose intermediate 16-bit sums saturate. The precision option selects
-overflow-safe U8U8 execution on affected CPUs. Graph optimization remains enabled;
-the exported model is unchanged. This can cost performance on those CPUs.
-See ORT's [quantization guidance](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html)
-and [session configuration definition](https://github.com/microsoft/onnxruntime/blob/v1.29.0/include/onnxruntime/core/session/onnxruntime_session_options_config_keys.h).
+If you are not sure, run some of your samples with and without the option. If the outputs are
+equal, leave it out. The option selects slower kernels that cannot overflow. Since version 1.25,
+ONNX Runtime also uses them on CPUs with VNNI. There, they return the same outputs but take twice
+as long: a calibrated ResNet-18 needed 22 ms per image instead of 10 ms.
 
-The Conv, integer matrix and labeled CNN evaluations share these settings in
-`eval/ort_utils.py`. Matrix and CNN JSON reports record the session configuration.
+**Changed after 0.11.1:** this guide recommended the option for every CPU.
+
+See ORT's [quantization guidance](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html)
+and [session configuration definition](https://github.com/microsoft/onnxruntime/blob/v1.32.0/include/onnxruntime/core/session/onnxruntime_session_options_config_keys.h).
+
+The evaluation scripts share these settings in `eval/ort_utils.py`, which sets the option only if a
+small calculation overflows on the CPU. Matrix and CNN JSON reports record the session configuration.
 The matrix shared/fan-out cases retain default runtime settings because precision
 conversion can fail on shared initializers in ORT 1.30 on AVX2. See the
 [matrix runtime limits](MATRIX_CALIBRATION.md).

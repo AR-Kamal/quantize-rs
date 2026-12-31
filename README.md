@@ -270,8 +270,9 @@ configuration-file workflows.
 - **ONNX round-trip limits.** Weight-only saving does not preserve local functions,
   sparse initializers, or training information; loading emits a warning when
   these sections are present. Outputs that depend on them may be invalid.
-- **Static INT8 on CPU.** Configure ORT with `session.x64quantprecision=1` to
-  avoid integer saturation on x64 CPUs without VNNI. See
+- **Static INT8 on older x64 CPUs.** Without VNNI, calibrated models can return wrong
+  outputs unless you set ONNX Runtime's option `session.x64quantprecision=1`. Do not set it on
+  other CPUs, where it can double the time per image. See
   [CPU runtime precision](CALIBRATION.md#cpu-runtime-precision).
 - **Runtime-dependent precision.** Weight-only output inserts DequantizeLinear
   nodes without explicitly quantizing activations. A runtime may use FP32 kernels
@@ -307,8 +308,10 @@ Compare the columns only with each other; the test set makes absolute accuracy i
 published numbers. See the [vision evaluation](eval/VISION_EVALUATION.md) for methods and limits.
 
 Other networks gain more or less. Of [18 calibrated models](eval/VISION_EVALUATION.md#speed-of-18-models),
-those made of Conv and ReLU ran 1.4 to 3.5 times as fast as FP32. EfficientNet-B0, ConvNeXt and
-YOLOX-nano did not become faster.
+those made of Conv and ReLU ran 1.1 to 3.5 times as fast as FP32. Networks with SiLU, HardSwish or
+GELU gain little. With ONNX Runtime 1.32, whose FP32 kernels are faster, EfficientNet-B0 and
+YOLOX-nano are even slower after calibration (0.7x to 0.8x). Measure your own model with the
+runtime that you use.
 
 The reports include dataset scope, model hashes, runtime settings, latency,
 process memory, and reproduction commands. They establish bounded regression

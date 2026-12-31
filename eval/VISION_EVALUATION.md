@@ -257,40 +257,46 @@ the record.
 
 ## Speed of 18 models
 
-[Full record](results/speed-x64-cpu.json): `eval/speed_check.py` compares the version after 0.11.1
-with 0.11.0. YOLOX-nano is a published object detector. The others come from torchvision and have
-random weights, which do not affect speed. All were calibrated with `percentile:99.99`. "2.0x"
-means twice as fast as FP32; below 1.0x, calibration made the model slower. The last column
-compares the time per image of the two versions.
+`eval/speed_check.py` compares the version after 0.11.1 with 0.11.0, using ONNX Runtime 1.22.1
+([full record](results/speed-x64-cpu.json)) and 1.32.0
+([full record](results/speed-x64-cpu-ort-1.32.json)). YOLOX-nano is a published object detector.
+The others come from torchvision and have random weights, which do not affect speed. All were
+calibrated with `percentile:99.99`. "2.0x" means twice as fast as FP32; below 1.0x, calibration made
+the model slower. Two values stand for one and four threads. Only the last column is from 1.32.0.
 
-| Model | FP32, 1 thread | 1 thread: 0.11.0, **current** | 4 threads: 0.11.0, **current** | Time against 0.11.0, 1 and 4 threads |
-|-------|------|------|------|------|
-| ResNet-50 | 68.7 ms | 2.4x, **3.1x** | 1.9x, **2.6x** | -21%, -28% |
-| ResNet-18 | 29.3 ms | 2.5x, **3.0x** | 2.5x, **3.5x** | -18%, -24% |
-| Inception v3 | 95.7 ms | 2.5x, **2.9x** | 2.4x, **2.9x** | -11%, -19% |
-| GoogLeNet | 25.2 ms | 2.1x, **2.8x** | 2.0x, **3.0x** | -24%, -32% |
-| SqueezeNet 1.0 | 14.8 ms | 1.8x, **2.3x** | 1.6x, **2.1x** | -24%, -26% |
-| DenseNet-121 | 60.3 ms | 2.1x, **2.3x** | 1.7x, **1.9x** | -8%, -12% |
-| MobileNetV2 with ReLU6 | 7.4 ms | 1.2x, **1.9x** | 0.9x, **1.9x** | -38%, -54% |
-| MobileNetV2 with ReLU | 6.2 ms | 1.0x, **1.7x** | 0.8x, **1.6x** | -37%, -51% |
-| AlexNet | 23.7 ms | 1.6x, **1.7x** | 1.4x, **1.4x** | -3%, -2% |
-| MNASNet 1.0 | 6.6 ms | 1.0x, **1.4x** | 0.9x, **1.4x** | -30%, -38% |
-| ShuffleNetV2 1.0x | 4.5 ms | 1.2x, **1.4x** | 1.3x, **1.5x** | -12%, -16% |
-| MobileNetV3-Large | 8.0 ms | 1.1x, **1.3x** | 1.1x, **1.4x** | -22%, -18% |
-| EfficientNet-B0 | 16.2 ms | 1.1x, **1.1x** | 1.0x, **0.9x** | -2%, +4% |
-| LR-ASPP, MobileNetV3 | 13.0 ms | 1.0x, **1.1x** | 1.1x, **1.2x** | -10%, -8% |
-| DeepLabV3, MobileNetV3 | 19.8 ms | 1.0x, **1.0x** | 1.0x, **1.2x** | -7%, -8% |
-| ConvNeXt-Tiny | 108.4 ms | 1.0x, **1.0x** | 1.1x, **1.0x** | -1%, 0% |
-| RegNetY-400MF | 12.4 ms | 0.9x, **1.0x** | 0.9x, **1.1x** | -11%, -15% |
-| YOLOX-nano | 27.9 ms | 1.0x, **1.0x** | 0.9x, **0.9x** | +3%, +1% |
+| Model | FP32, 1 thread | 0.11.0 | **Current** | Time against 0.11.0 | **Current** with ONNX Runtime 1.32 |
+|-------|------|------|------|------|------|
+| ResNet-50 | 70.3 ms | 2.4x, 1.9x | **3.2x, 2.8x** | -21%, -33% | **3.0x, 2.9x** |
+| ResNet-18 | 29.2 ms | 2.5x, 1.9x | **3.0x, 2.3x** | -18%, -20% | **2.9x, 2.8x** |
+| Inception v3 | 93.9 ms | 2.5x, 2.2x | **2.8x, 2.7x** | -10%, -17% | **2.9x, 2.9x** |
+| GoogLeNet | 25.0 ms | 2.1x, 1.7x | **2.7x, 2.7x** | -22%, -35% | **2.8x, 3.5x** |
+| DenseNet-121 | 59.9 ms | 2.1x, 1.6x | **2.3x, 1.9x** | -8%, -9% | **2.0x, 1.1x** |
+| SqueezeNet 1.0 | 14.2 ms | 1.8x, 1.7x | **2.2x, 2.1x** | -22%, -15% | **2.3x, 2.3x** |
+| MobileNetV2 with ReLU6 | 7.5 ms | 1.2x, 1.1x | **1.9x, 2.2x** | -36%, -46% | **1.9x, 1.6x** |
+| MobileNetV2 with ReLU | 6.2 ms | 1.1x, 0.7x | **1.7x, 1.5x** | -37%, -51% | **1.7x, 1.6x** |
+| AlexNet | 19.3 ms | 1.5x, 1.3x | **1.5x, 1.3x** | 0%, -5% | **1.6x, 1.3x** |
+| ShuffleNetV2 1.0x | 4.8 ms | 1.3x, 1.1x | **1.4x, 1.4x** | -12%, -16% | **1.4x, 1.3x** |
+| MNASNet 1.0 | 6.6 ms | 1.0x, 0.9x | **1.4x, 1.7x** | -24%, -47% | **1.5x, 1.3x** |
+| MobileNetV3-Large | 7.7 ms | 1.1x, 1.1x | **1.2x, 1.4x** | -14%, -23% | **1.0x, 1.0x** |
+| EfficientNet-B0 | 15.7 ms | 1.1x, 0.9x | **1.1x, 0.9x** | +1%, 0% | **0.8x, 0.8x** |
+| YOLOX-nano | 21.6 ms | 1.1x, 0.9x | **1.1x, 0.9x** | +1%, +4% | **0.8x, 0.7x** |
+| LR-ASPP, MobileNetV3 | 13.3 ms | 1.0x, 1.2x | **1.1x, 1.3x** | -10%, -16% | **0.9x, 1.0x** |
+| ConvNeXt-Tiny | 99.8 ms | 1.0x, 1.1x | **1.0x, 1.0x** | -1%, +3% | **1.0x, 0.9x** |
+| DeepLabV3, MobileNetV3 | 19.1 ms | 1.0x, 0.9x | **1.0x, 1.0x** | -8%, -10% | **0.9x, 0.8x** |
+| RegNetY-400MF | 12.4 ms | 0.9x, 0.9x | **1.0x, 1.1x** | -11%, -20% | **1.0x, 1.0x** |
 
-- **The gain depends on the operators.** Networks of Conv and ReLU ran 1.4 to 3.5 times as fast as
-  FP32. The other seven reached only 0.9 to 1.4 times, because SiLU, HardSwish, GELU,
+- **The gain depends on the operators.** Networks of Conv and ReLU ran 1.1 to 3.5 times as fast as
+  FP32. The other seven reached only 0.7 to 1.4 times, because SiLU, HardSwish, GELU,
   squeeze-and-excitation blocks and the matrix multiplications of ConvNeXt stay in floating point.
-- **No model became slower.** Differences of a few percent are noise: EfficientNet-B0 took 4% longer
-  with four threads here and 5% less time in an earlier run, and YOLOX-nano once took 9% longer. The
-  script measures a model again if it looks more than 5% slower, and fails if one stays more than
-  10% slower.
+- **Newer FP32 kernels can beat calibration.** With one thread, calibrated models took at most 4%
+  longer in 1.32.0 than in 1.22.1, but FP32 networks with SiLU or HardSwish took 11 to 34% less
+  time. EfficientNet-B0, YOLOX-nano and DeepLabV3 are therefore slower after calibration than
+  before it.
+- **No model became slower than with 0.11.0**, in either version of ONNX Runtime. The largest
+  differences, +4% and +2%, are noise: with four threads, EfficientNet-B0 took as long as with
+  0.11.0 here, but 4% longer and 5% less time in two earlier runs. YOLOX-nano once took 9% longer.
+  The script measures a model again if it looks more than 5% slower, and fails if one stays more
+  than 10% slower.
 - **ARM has not been measured.** The workflow `.github/workflows/speed.yml` makes the same
   comparison on x64 and ARM servers. It has to be started by hand and has not run yet.
 
@@ -361,7 +367,7 @@ python eval/vision_evaluation.py --binary target/release/quantize-rs --baseline 
   --first-image 1300 --images 2625
 
 # Speed of 18 models
-python -m pip install torch torchvision
+python -m pip install torch==2.8.0 torchvision==0.23.0
 cargo install quantize-rs --version 0.11.0 --locked --root target/baseline
 python eval/speed_check.py --download --binary target/release/quantize-rs \
   --baseline target/baseline/bin/quantize-rs

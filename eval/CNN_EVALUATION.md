@@ -82,9 +82,9 @@ synthetic regressions but were not evaluated on this labeled run.
 
 ## CPU precision in subsequent runs
 
-The evaluation now sets `session.x64quantprecision=1` through `ort_utils.py`
-and records it in `environment.session_config`. This avoids intermediate integer
-saturation on x64 CPUs without VNNI while retaining graph optimization. See
+On x64 CPUs without VNNI, the evaluation now sets `session.x64quantprecision=1` through
+`ort_utils.py` and records it in `environment.session_config`. This avoids intermediate
+integer saturation while retaining graph optimization. See
 [CPU runtime precision](../CALIBRATION.md#cpu-runtime-precision). The recorded
 measurements above and their checked-in JSON reports are unchanged; compare new
 latency measurements only with their recorded runtime and session settings.

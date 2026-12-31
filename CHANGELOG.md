@@ -100,6 +100,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted, even if their entry still names that file.
 - Errors during calibration name their cause. The warning about an opset that is newer than tract
   was tested with appears once and says what to do.
+- The guides told everyone to set ONNX Runtime's option `session.x64quantprecision` for calibrated
+  models. It is only needed on x64 CPUs without VNNI. On other CPUs, it doubles the time per image
+  since ONNX Runtime 1.25, so remove it there. See
+  [CPU runtime precision](CALIBRATION.md#cpu-runtime-precision).
 
 ## [0.11.1] - 2026-12-26
 

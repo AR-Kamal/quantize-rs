@@ -167,14 +167,14 @@ import onnxruntime as ort
 
 batch = np.load("input.npy")
 options = ort.SessionOptions()
-options.add_session_config_entry("session.x64quantprecision", "1")
+# Only on x64 CPUs without VNNI:
+# options.add_session_config_entry("session.x64quantprecision", "1")
 session = ort.InferenceSession("calibrated.onnx", options, providers=["CPUExecutionProvider"])
 output = session.run(None, {session.get_inputs()[0].name: batch})
 ```
 
-For static INT8 models, the precision setting above avoids intermediate integer
-saturation on x64 CPUs without VNNI while keeping graph optimization enabled.
-The CPU calibration evaluations use this setting; see the
+On x64 CPUs without VNNI, calibrated models can return wrong outputs unless you set the option in the
+comment. On other CPUs, leave it out: since ONNX Runtime 1.25, it can double the time per image. See the
 [CPU runtime guidance](https://github.com/AR-Kamal/quantize-rs/blob/master/CALIBRATION.md#cpu-runtime-precision).
 
 Runtime fusion can change execution precision. In particular, ORT can fuse

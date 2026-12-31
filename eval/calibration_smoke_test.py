@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import onnx
 import onnxruntime as ort
-from ort_utils import cpu_session_options
+from ort_utils import CPU_SESSION_CONFIG, cpu_session_options
 from onnx import TensorProto, helper, numpy_helper
 
 
@@ -397,7 +397,7 @@ def main():
     args = parser.parse_args()
     args.binary = str(Path(args.binary).resolve(strict=True))
     ort.set_default_logger_severity(3)  # It warns about every stored value that callers can replace.
-    print(f"Platform {platform.platform()}, ONNX Runtime {ort.__version__}, ONNX {onnx.__version__}, NumPy {np.__version__}, x64quantprecision=1", flush=True)
+    print(f"Platform {platform.platform()}, ONNX Runtime {ort.__version__}, ONNX {onnx.__version__}, NumPy {np.__version__}, session options {CPU_SESSION_CONFIG}", flush=True)
     if args.artifacts:
         args.artifacts.mkdir(parents=True, exist_ok=True)
     directory = nullcontext(args.artifacts) if args.artifacts else tempfile.TemporaryDirectory()
