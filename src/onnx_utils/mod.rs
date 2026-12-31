@@ -12,6 +12,7 @@ mod matrix_calibrated;
 mod opset;
 #[cfg(feature = "calibration")]
 mod relu;
+mod replaced;
 mod selection;
 #[cfg(feature = "calibration")]
 pub(crate) use calibrated::Activations;
@@ -23,7 +24,7 @@ pub(crate) mod quantization_nodes;
 
 use crate::errors::{QuantizeError, Result};
 use crate::onnx_proto::{
-    tensor_proto, tensor_shape_proto, type_proto, ModelProto, StringStringEntryProto,
+    tensor_proto, tensor_shape_proto, type_proto, ModelProto, StringStringEntryProto, TensorProto,
 };
 use prost::Message;
 use std::collections::HashSet;
@@ -58,6 +59,11 @@ pub struct OnnxModel {
     /// is re-encoded on save (see [`dropped_scan`]).  Populated at load time;
     /// `Default` (all-zero) for any other construction path.
     dropped: DroppedSections,
+}
+
+/// Whether the values of a tensor are stored outside the ONNX file.
+fn is_external(tensor: &TensorProto) -> bool {
+    tensor.data_location == tensor_proto::DataLocation::External as i32
 }
 
 /// Newer PyTorch versions write weights to a separate file by default.
@@ -494,23 +500,14 @@ impl OnnxModel {
     /// (large LLMs in particular) commonly store weights in a sidecar
     /// `.onnx.data` file, which must be inlined before quantization.
     pub fn count_external_data_initializers(&self) -> usize {
-        let graph = match &self.proto.graph {
-            Some(g) => g,
-            None => return 0,
-        };
-        let external = tensor_proto::DataLocation::External as i32;
-        graph
-            .initializer
-            .iter()
-            .filter(|init| init.data_location == external)
-            .count()
+        let tensors = self.proto.graph.iter().flat_map(|g| &g.initializer);
+        tensors.filter(|t| is_external(t)).count()
     }
 
     /// Refuse models that keep weights outside the ONNX file.
     fn require_inline_tensors(&self) -> Result<()> {
-        let external = tensor_proto::DataLocation::External as i32;
         let mut tensors = self.proto.graph.iter().flat_map(|g| &g.initializer);
-        match tensors.find(|t| t.data_location == external) {
+        match tensors.find(|t| is_external(t)) {
             Some(tensor) => Err(external_weight_error(&tensor.name)),
             None => Ok(()),
         }

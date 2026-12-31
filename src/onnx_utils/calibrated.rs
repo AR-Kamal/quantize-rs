@@ -2,14 +2,17 @@
 //! model so validation or I/O errors leave the caller's model unchanged.
 
 use super::{
-    batch_norm::f32_values, graph_builder::QdqWeightInput, opset, OnnxModel, WeightTensor,
+    batch_norm::f32_values, graph_builder::QdqWeightInput, opset, replaced::producers, OnnxModel,
+    WeightTensor,
 };
 use crate::calibration::{
     methods::{ActivationType, CalibrationMethod},
     stats::{calculate_optimal_range_from_stats, ActivationStats},
 };
 use crate::errors::{QuantizeError, Result};
-use crate::onnx_proto::{tensor_proto, tensor_shape_proto, type_proto, NodeProto, TensorProto};
+use crate::onnx_proto::{
+    tensor_proto, tensor_shape_proto, type_proto, GraphProto, NodeProto, TensorProto,
+};
 use crate::quantization::{QuantConfig, QuantParams};
 use prost::Message;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -379,9 +382,10 @@ impl OnnxModel {
 
     /// A copy with QDQ pairs on the activations of the selected operators. Weights stay FP32.
     ///
-    /// Initializers that are listed as model inputs too become plain constants. The measured
-    /// ranges belong to their values, so callers must not replace them. And ONNX Runtime 1.22
-    /// ignores the bias of an integer Conv with symmetric weights unless the bias is a constant.
+    /// Callers can replace an initializer that is listed as a model input too. The measured
+    /// ranges rule that out for everything they depend on, so those become plain constants. This
+    /// includes the bias of each selected Conv, which ONNX Runtime 1.22 ignores in an integer
+    /// Conv with symmetric weights unless it is a constant.
     fn with_activation_qdq(
         &self,
         weights: &[QdqWeightInput],
@@ -397,8 +401,6 @@ impl OnnxModel {
             .graph
             .as_mut()
             .ok_or_else(|| unsupported("model has no graph"))?;
-        let constants: HashSet<_> = graph.initializer.iter().map(|t| t.name.as_str()).collect();
-        graph.input.retain(|i| !constants.contains(i.name.as_str()));
         let weight_names: HashSet<_> = weights.iter().map(|w| w.original_name.as_str()).collect();
         let selected = |n: &NodeProto| {
             operators.contains(&n.op_type.as_str())
@@ -414,6 +416,11 @@ impl OnnxModel {
         // These keep their floating-point value under the old name.
         let mut input_edges: HashSet<_> = selected_nodes().map(|n| n.input[0].clone()).collect();
         input_edges.retain(|edge| !output_edges.contains(edge));
+        let measured = sources(graph, output_edges.iter().chain(&input_edges));
+        let defaults: HashSet<_> = graph.initializer.iter().map(|t| &t.name).collect();
+        graph
+            .input
+            .retain(|i| !defaults.contains(&i.name) || !measured.contains(&i.name));
         let mut used: HashSet<String> = graph
             .initializer
             .iter()
@@ -498,6 +505,20 @@ impl OnnxModel {
         }
         Ok(candidate)
     }
+}
+
+/// The given tensors and all that they are computed from.
+fn sources<'a>(graph: &GraphProto, tensors: impl Iterator<Item = &'a String>) -> HashSet<String> {
+    let producers = producers(graph);
+    let mut found = HashSet::new();
+    let mut pending: Vec<&String> = tensors.collect();
+    while let Some(name) = pending.pop() {
+        if !name.is_empty() && found.insert(name.clone()) {
+            let producer = producers.get(name.as_str());
+            pending.extend(producer.into_iter().flat_map(|(_, node)| &node.input));
+        }
+    }
+    found
 }
 
 /// Largest INT32 bias magnitude allowed by [`fit_bias`]. The other half of the INT32 range

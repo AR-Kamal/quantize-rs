@@ -325,11 +325,11 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
     // the expected post-transform shape, not the pre-transform shape.
     let num_dq_nodes = quantized_model.count_nodes_by_op("DequantizeLinear");
     let num_q_nodes = quantized_model.count_nodes_by_op("QuantizeLinear");
-    let removed = RemovedNodes::count(&original_model, &quantized_model);
+    let replaced = original_model.replaced_nodes(&quantized_model);
     let added = added_upgrade_nodes(&original_model, &quantized_model);
     let expected_quantized_nodes = if is_qdq {
         (original_info.num_nodes + num_dq_nodes + num_q_nodes + added)
-            .saturating_sub(removed.total())
+            .saturating_sub(replaced.len())
     } else {
         original_info.num_nodes
     };
@@ -439,34 +439,6 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
     println!();
 
     Ok(())
-}
-
-/// Nodes that calibration made unnecessary.
-struct RemovedNodes {
-    batch_norms: usize,
-    relus: usize,
-    clips: usize,
-    /// These held the limits of the Clip nodes.
-    constants: usize,
-}
-
-impl RemovedNodes {
-    fn count(original: &OnnxModel, quantized: &OnnxModel) -> Self {
-        let removed = |op| {
-            let before = original.count_nodes_by_op(op);
-            before.saturating_sub(quantized.count_nodes_by_op(op))
-        };
-        Self {
-            batch_norms: removed("BatchNormalization"),
-            relus: removed("Relu"),
-            clips: removed("Clip"),
-            constants: removed("Constant"),
-        }
-    }
-
-    fn total(&self) -> usize {
-        self.batch_norms + self.relus + self.clips + self.constants
-    }
 }
 
 /// Nodes added to keep the old meaning of Softmax and Resize when the opset was raised.
@@ -659,23 +631,19 @@ pub fn validate(
     let is_qdq = !quantized_weight_info.is_empty();
     let num_dq_nodes = quantized_model.count_nodes_by_op("DequantizeLinear");
     let num_q_nodes = quantized_model.count_nodes_by_op("QuantizeLinear");
-    let removed = RemovedNodes::count(&original_model, &quantized_model);
 
     if is_qdq {
+        let replaced = original_model.replaced_nodes(&quantized_model);
+        let count = |op: &str| replaced.iter().filter(|r| **r == op).count();
+        let (merged, relus) = (count("BatchNormalization"), count("Relu") + count("Clip"));
         let added = added_upgrade_nodes(&original_model, &quantized_model);
-        let kept_nodes = (original_info.num_nodes + added).saturating_sub(removed.total());
+        let kept_nodes = (original_info.num_nodes + added).saturating_sub(replaced.len());
         let expected_nodes = kept_nodes + num_dq_nodes + num_q_nodes;
-        if removed.batch_norms > 0 {
-            phuman!(
-                "  {} BatchNormalization nodes merged into Conv",
-                removed.batch_norms
-            );
+        if merged > 0 {
+            phuman!("  {merged} BatchNormalization nodes merged into Conv");
         }
-        if removed.relus + removed.clips > 0 {
-            phuman!(
-                "  {} Relu or Clip nodes replaced by quantization",
-                removed.relus + removed.clips
-            );
+        if relus > 0 {
+            phuman!("  {relus} Relu or Clip nodes replaced by quantization");
         }
         if added > 0 {
             phuman!("  {added} nodes added to keep Softmax or Resize unchanged at the new opset");

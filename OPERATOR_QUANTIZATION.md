@@ -72,6 +72,10 @@ before it runs the model, always to opset 13 or newer.
 - Upsample, Scatter, RoiAlign, GridSample and DFT, which were renamed or changed
   their defaults.
 
+Files before IR version 4, which usually belong to opset 8 or older, must list every weight as a
+model input. The saved file has a newer IR version, where such a list would let callers replace
+the weights, so it contains them as constants only.
+
 These cannot be converted. Saving returns an error and writes no file:
 
 - Scan below opset 9.

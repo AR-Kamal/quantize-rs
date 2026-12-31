@@ -178,9 +178,7 @@ impl OnnxModel {
                 }
                 axis = Some(this_axis);
             }
-            if init.data_location == tensor_proto::DataLocation::External as i32
-                || !init.external_data.is_empty()
-            {
+            if super::is_external(init) {
                 return Err(super::external_weight_error(&init.name));
             }
             let data: Vec<f32> = if init.raw_data.is_empty() {

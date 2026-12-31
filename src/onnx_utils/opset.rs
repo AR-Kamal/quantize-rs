@@ -43,6 +43,10 @@ const ATTRIBUTES_NOW_INPUTS: &[(&str, i64, &str, usize)] = &[
     ("DFT", 20, "axis", 2),
 ];
 
+/// From this IR version on, a weight that is listed as a model input is only a default that
+/// callers can replace. Before, every weight had to be listed, but it was a constant.
+const REPLACEABLE_DEFAULTS: i64 = 4;
+
 /// Oldest opset that this module can convert.
 pub(super) const OLDEST_CONVERTIBLE: i64 = 7;
 
@@ -52,8 +56,8 @@ type Shapes = HashMap<String, Vec<Option<i64>>>;
 /// Ensure the default ONNX domain opset is at least `min_version`.
 ///
 /// Converts the operators that changed on the way and raises `ir_version` to the
-/// minimum for the opset. Returns an error and leaves the model unchanged if an
-/// operator cannot be converted.
+/// minimum for the opset. Weights that an older file had to list as inputs stay constant.
+/// Returns an error and leaves the model unchanged if an operator cannot be converted.
 pub(crate) fn ensure_opset_version(model: &mut ModelProto, min_version: i64) -> Result<()> {
     let old = opset_version(model);
     if old < min_version {
@@ -78,6 +82,12 @@ pub(crate) fn ensure_opset_version(model: &mut ModelProto, min_version: i64) -> 
     }
     // Only raise it: a newer IR is fine, but opset 21 with an older IR is out of spec.
     let min_ir = min_ir_version_for_opset(old.max(min_version));
+    if model.ir_version < REPLACEABLE_DEFAULTS && min_ir >= REPLACEABLE_DEFAULTS {
+        if let Some(graph) = model.graph.as_mut() {
+            let weights: HashSet<_> = graph.initializer.iter().map(|t| &t.name).collect();
+            graph.input.retain(|input| !weights.contains(&input.name));
+        }
+    }
     model.ir_version = model.ir_version.max(min_ir);
     Ok(())
 }
@@ -613,6 +623,25 @@ mod tests {
             model.ir_version = ir;
             ensure_opset_version(&mut model, min).unwrap();
             assert_eq!(model.ir_version, expected);
+        }
+    }
+
+    #[test]
+    fn listed_weights_of_old_files_stay_constant() {
+        // Up to IR version 3 they had to be listed. Later, that lets callers replace them.
+        let listed = GraphProto {
+            input: vec![shape_of("x", &[]), shape_of("w", &[])],
+            initializer: vec![floats("w", &[1.0])],
+            ..Default::default()
+        };
+        for (ir, opset, expected) in [(3, 8, 1), (3, 13, 1), (4, 8, 2), (8, 13, 2)] {
+            let mut model = model(opset, listed.clone());
+            model.ir_version = ir;
+            ensure_opset_version(&mut model, 13).unwrap();
+            let graph = model.graph.unwrap();
+            assert_eq!(graph.input.len(), expected, "IR version {ir}");
+            assert_eq!(graph.input[0].name, "x");
+            assert_eq!(graph.initializer.len(), 1);
         }
     }
 

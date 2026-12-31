@@ -437,6 +437,124 @@ fn test_relus_are_replaced_by_quantization_from_zero() {
 }
 
 #[test]
+fn test_replaced_nodes_are_told_from_lost_ones() {
+    let constant = |name: &str, number: f32| pb::NodeProto {
+        attribute: vec![pb::AttributeProto {
+            name: "value".into(),
+            r#type: pb::attribute_proto::AttributeType::Tensor as i32,
+            t: Some(pb::TensorProto {
+                data_type: DataType::Float as i32,
+                float_data: vec![number],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        ..node("Constant", &[], name)
+    };
+    let mut m = graph_model(
+        vec![
+            constant("zero", 0.0),
+            constant("six", 6.0),
+            node("Conv", &["X", "first"], "c"),
+            node(
+                "BatchNormalization",
+                &["c", "scale", "offset", "mean", "var"],
+                "n",
+            ),
+            node("Relu", &["n"], "r"),
+            node("Conv", &["r", "second"], "s"),
+            node("Clip", &["s", "zero", "six"], "b"),
+            node("Conv", &["b", "third"], "t"),
+            // This ReLU stays, because the Add needs the value before it. So does "zero".
+            node("Relu", &["t"], "u"),
+            node("Add", &["t", "u"], "v"),
+            node("Max", &["v", "zero"], "Y"),
+        ],
+        &[
+            ("first", [2, 1], &[1.0, -2.0]),
+            ("second", [2, 2], &[1.0, 0.5, -1.0, 1.0]),
+            ("third", [1, 2], &[1.0, -1.0]),
+        ],
+        vec![value("Y", &[1, 1, 2, 2])],
+    );
+    let g = m.graph.as_mut().unwrap();
+    for (name, values) in [
+        ("scale", [2.0, 0.5]),
+        ("offset", [0.5, 0.25]),
+        ("mean", [0.1, -0.2]),
+        ("var", [1.0, 4.0]),
+    ] {
+        g.initializer.push(pb::TensorProto {
+            name: name.into(),
+            dims: vec![2],
+            data_type: DataType::Float as i32,
+            float_data: values.to_vec(),
+            ..Default::default()
+        });
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("source.onnx"), dir.path().join("out.onnx"));
+    std::fs::write(&src, m.encode_to_vec()).unwrap();
+    let source = OnnxModel::load(&src).unwrap();
+    let replaced = |calibrated: &pb::ModelProto| -> Vec<String> {
+        let calibrated = OnnxModel::from_bytes(&calibrated.encode_to_vec()).unwrap();
+        let nodes = source.replaced_nodes(&calibrated).into_iter();
+        nodes.map(String::from).collect()
+    };
+    for (per_channel, kind) in [
+        (true, ActivationType::UInt8),
+        (true, ActivationType::Int8),
+        (false, ActivationType::UInt8),
+    ] {
+        let mut expected = vec!["Constant", "BatchNormalization", "Relu", "Clip"];
+        if !per_channel {
+            expected.remove(1); // It stays and takes over the output of the ReLU.
+        }
+        let config = QuantConfig::int8()
+            .with_per_channel(per_channel)
+            .with_calibration(CalibrationMethod::MinMax);
+        quantize_static_with_options(
+            src.to_str().unwrap(),
+            dst.to_str().unwrap(),
+            &CalibrationDataset::from_samples(vec![vec![-1.0, 2.0, 0.5, -4.0]], vec![1, 2, 2])
+                .unwrap(),
+            config,
+            StaticQuantizationOptions::default().with_activation_type(kind),
+        )
+        .unwrap();
+        let mut calibrated = pb::ModelProto::decode(&std::fs::read(&dst).unwrap()[..]).unwrap();
+        assert_eq!(replaced(&calibrated), expected);
+        let g = calibrated.graph.as_mut().unwrap();
+        let kept = g.node.iter().filter(|n| {
+            let op = n.op_type.as_str();
+            !matches!(op, "QuantizeLinear" | "DequantizeLinear")
+        });
+        assert_eq!(kept.count() + expected.len(), 11);
+        // Losing the ReLU that has to stay does not make it a replaced one.
+        g.node.retain(|n| n.op_type != "Relu");
+        assert_eq!(replaced(&calibrated), expected);
+        // With negative values in the range, the quantization does not replace the ReLU.
+        let g = calibrated.graph.as_mut().unwrap();
+        let zero_point = producer(g, "r").input[2].clone();
+        let mut tensors = g.initializer.iter_mut();
+        tensors.find(|t| t.name == zero_point).unwrap().raw_data = vec![5];
+        assert_eq!(replaced(&calibrated), ["Constant", "Clip"]);
+    }
+    // Weight-only quantization replaces nothing.
+    let mut model = OnnxModel::load(&src).unwrap();
+    let outputs = Quantizer::new(QuantConfig::int8())
+        .quantize_model(&model)
+        .unwrap();
+    let weights: Vec<_> = outputs.into_iter().map(|o| o.qdq).collect();
+    model.save_quantized(&weights, &dst).unwrap();
+    let mut quantized = pb::ModelProto::decode(&std::fs::read(&dst).unwrap()[..]).unwrap();
+    let g = quantized.graph.as_mut().unwrap();
+    g.node
+        .retain(|n| !matches!(n.op_type.as_str(), "Relu" | "Clip" | "Constant"));
+    assert!(replaced(&quantized).is_empty());
+}
+
+#[test]
 fn test_readers_of_a_quantized_input() {
     // "a" is quantized because the Conv with "selected" reads it.
     let pool = pb::NodeProto {
@@ -919,6 +1037,79 @@ fn test_older_opsets_are_converted_first() {
             tensors
         };
         assert_eq!(sorted(&g), sorted(&expected), "opset {opset}");
+    }
+}
+
+#[test]
+fn test_inputs_with_a_default_stay_unless_a_quantized_range_depends_on_them() {
+    // Every initializer is a model input too, so callers may replace its value.
+    let mut m = graph_model(
+        vec![
+            node("Sub", &["X", "mean"], "x"),
+            node("Conv", &["x", "first", "bias"], "c"),
+            node(
+                "BatchNormalization",
+                &["c", "scale", "offset", "mu", "var"],
+                "n",
+            ),
+            node("Clip", &["n", "zero", "limit"], "r"),
+            node("Conv", &["r", "second"], "s"),
+            node("Sub", &["s", "threshold"], "t"),
+            // This one also reads two values that calibration uses up.
+            node(
+                "BatchNormalization",
+                &["t", "scale", "offset", "mu2", "var2"],
+                "u",
+            ),
+            node("Min", &["u", "limit"], "Y"),
+        ],
+        &[
+            ("first", [2, 1], &[1.0, -2.0]),
+            ("second", [2, 2], &[1.0, 0.5, -1.0, 1.0]),
+        ],
+        vec![value("Y", &[1, 2, 2, 2])],
+    );
+    let g = m.graph.as_mut().unwrap();
+    for (name, values) in [
+        ("mean", &[0.25][..]),
+        ("bias", &[0.5, -0.5]),
+        ("scale", &[2.0, 0.5]),
+        ("offset", &[0.5, 0.25]),
+        ("mu", &[0.1, -0.2]),
+        ("var", &[1.0, 4.0]),
+        ("zero", &[0.0]),
+        ("limit", &[6.0]),
+        ("threshold", &[0.75]),
+        ("mu2", &[0.0, 0.0]),
+        ("var2", &[1.0, 1.0]),
+    ] {
+        g.initializer.push(pb::TensorProto {
+            name: name.into(),
+            dims: if values.len() > 1 {
+                vec![values.len() as i64]
+            } else {
+                vec![]
+            },
+            data_type: DataType::Float as i32,
+            float_data: values.to_vec(),
+            ..Default::default()
+        });
+    }
+    let listed: Vec<_> = g
+        .initializer
+        .iter()
+        .map(|t| value(&t.name, &t.dims))
+        .collect();
+    g.input.extend(listed);
+    let g = calibrated(&m, [-1.0, 2.0, 0.5, -4.0], ActivationType::UInt8, &[]);
+    let count = |op: &str| g.node.iter().filter(|n| n.op_type == op).count();
+    assert_eq!((count("BatchNormalization"), count("Clip")), (1, 0));
+    // The threshold and the last parameters only act after the last quantized value.
+    let inputs: Vec<_> = g.input.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(inputs, ["X", "threshold", "mu2", "var2"]);
+    let has = |name: &str| g.initializer.iter().any(|t| t.name == name);
+    for name in ["mean", "scale", "offset", "limit", "threshold"] {
+        assert!(has(name), "{name}");
     }
 }
 

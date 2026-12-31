@@ -54,9 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Calibrated models lost accuracy in ONNX Runtime if the source also listed its weights as model
   inputs, as older exporters did. ONNX Runtime 1.22 ignores the bias of an integer Conv that is
-  not a constant, which raised the output error of SqueezeNet from 6.1% to 18.8%. Such weights are
-  now constants in the calibrated model. 0.11.0 and 0.11.1 are affected; calibrate such models
-  again.
+  not a constant, which raised the output error of SqueezeNet from 6.1% to 18.8%. Listed values
+  that a quantized range depends on, such as weights and biases, are now constants in the
+  calibrated model. Callers can still replace others, such as a score threshold after the last
+  Conv. 0.11.0 and 0.11.1 are affected; calibrate such models again.
+- Files before IR version 4 must list every weight as a model input. Quantizing them raised the
+  IR version, which turned these constants into values that callers could replace and that ONNX
+  Runtime optimizes less. They are no longer listed.
 - Activation ranges behind a `Resize` with linear interpolation were too wide, because tract
   extrapolates at the border of the image. PyTorch writes this operator for bilinear upsampling
   with its default `align_corners=False`, as segmentation models do. In a published matting
@@ -65,7 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `Resize` with `pytorch_half_pixel`, which PyTorch wrote for older opsets, no longer stops
   calibration.
 - `validate` and `benchmark` compare the inputs that a user has to provide, and `validate` fails if
-  they differ. Before, they also counted weights that are listed as inputs.
+  they differ. Before, they also counted weights that are listed as inputs. They also notice a
+  missing BatchNormalization that calibration did not merge.
 - Errors about weights in a separate file say how to put them into the model. PyTorch's newer
   exporter writes such a file by default.
 - Errors during calibration name their cause. The warning about an opset that is newer than tract

@@ -79,13 +79,14 @@ pub(super) fn remove_nodes(
         index += 1;
         !nodes.contains(&(index - 1))
     });
+    // Callers can no longer replace these values, even if another node still reads them.
+    graph.input.retain(|v| !released.contains(&v.name));
     let uses = count_uses(graph);
     released.retain(|name| !uses.contains_key(name));
     graph.node.retain(|n| {
         n.op_type != "Constant" || !n.output.iter().any(|output| released.contains(output))
     });
     graph.initializer.retain(|t| !released.contains(&t.name));
-    graph.input.retain(|v| !released.contains(&v.name));
     graph.value_info.retain(|v| !released.contains(&v.name));
 }
 

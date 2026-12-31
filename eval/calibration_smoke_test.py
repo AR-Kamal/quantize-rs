@@ -130,6 +130,23 @@ def build_exported_model(path, opset, open_sizes=False):
     onnx.save(model, path)
 
 
+def build_threshold_model(path):
+    """Conv -> Relu -> Conv -> subtract a threshold. Every stored value is a model input too, so callers can replace it."""
+    rng = np.random.default_rng(80)
+    tensors = [numpy_helper.from_array(rng.normal(0, 0.5, shape).astype(np.float32), name)
+               for name, shape in [("w0", (4, 3, 3, 3)), ("b0", 4), ("w1", (2, 4, 1, 1)), ("b1", 2)]]
+    tensors.append(numpy_helper.from_array(np.float32([0.25]), "threshold"))
+    nodes = [helper.make_node("Conv", ["X", "w0", "b0"], ["c0"], kernel_shape=[3, 3], pads=[1] * 4), helper.make_node("Relu", ["c0"], ["r"]),
+             helper.make_node("Conv", ["r", "w1", "b1"], ["scores"], kernel_shape=[1, 1]), helper.make_node("Sub", ["scores", "threshold"], ["Y"])]
+    inputs = [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 3, 8, 8])]
+    inputs += [helper.make_tensor_value_info(t.name, t.data_type, t.dims) for t in tensors]
+    graph = helper.make_graph(nodes, "threshold_smoke", inputs, [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 2, 8, 8])], tensors)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    model.ir_version = 8
+    onnx.checker.check_model(model)
+    onnx.save(model, path)
+
+
 def build_resampling_model(path, opset):
     """Conv nodes behind operators that calibration has to compute like ONNX Runtime. Returns the tensors they read."""
     rng = np.random.default_rng(79)
@@ -190,6 +207,16 @@ def check_removed_relus(src, dst, samples, expected):
     ours, restored = [ort.InferenceSession(m, options, providers=["CPUExecutionProvider"]) for m in (str(dst), model.SerializeToString())]
     for sample in samples:
         np.testing.assert_array_equal(ours.run(None, {"X": sample[None]})[0], restored.run(None, {"X": sample[None]})[0], err_msg=dst.name)
+
+
+def delete_relu(path):
+    """Delete one Relu, as a faulty conversion would."""
+    model = onnx.load(path)
+    relu = next(n for n in model.graph.node if n.op_type == "Relu")
+    model.graph.node.remove(relu)
+    for node in model.graph.node:
+        node.input[:] = [relu.input[0] if name == relu.output[0] else name for name in node.input]
+    onnx.save(model, path)
 
 
 def run(binary, *args, ok=True):
@@ -276,6 +303,7 @@ def main():
     parser.add_argument("--artifacts", type=Path, help="Keep generated models and data in this directory for diagnosis")
     args = parser.parse_args()
     args.binary = str(Path(args.binary).resolve(strict=True))
+    ort.set_default_logger_severity(3)  # It warns about every stored value that callers can replace.
     print(f"Platform {platform.platform()}, ONNX Runtime {ort.__version__}, ONNX {onnx.__version__}, NumPy {np.__version__}, x64quantprecision=1", flush=True)
     if args.artifacts:
         args.artifacts.mkdir(parents=True, exist_ok=True)
@@ -380,6 +408,14 @@ def main():
         assert not {"Conv", "Add", "Relu", "Clip"} & set(operators), operators
         operators = [n.op_type for n in onnx.load(root / "relu_pool_kept.optimized.onnx").graph.node]
         assert operators.count("QLinearConv") == 3 and "QLinearAveragePool" not in operators, operators
+        # A Relu that is missing for another reason must be noticed.
+        run(args.binary, "quantize", pool_src, "-o", root / "relu_weights.onnx")
+        for name in ["relu_weights", "relu_pool_kept"]:
+            for complete in (True, False):
+                report = run(args.binary, "benchmark", pool_src, root / f"{name}.onnx", "--format", "json").stdout
+                assert json.loads(report)["structure_preserved"] == complete, (name, complete)
+                if complete:
+                    delete_relu(root / f"{name}.onnx")
         print("[check] open input sizes and older opsets", flush=True)
         ranges = []
         for opset in (7, 10, 11, 12, 13, 17):
@@ -409,6 +445,21 @@ def main():
                     expected, actual = original.run(None, other)[0], quantized.run(None, other)[0]
                     assert np.linalg.norm(actual - expected) < 0.05 * np.linalg.norm(expected), path.name
         assert len(ranges[0]) == 6 and all(r == ranges[0] for r in ranges), "the sizes and the opset must not change the ranges"
+        print("[check] stored values that callers can replace", flush=True)
+        source, path = root / "threshold.onnx", root / "threshold_int8.onnx"
+        build_threshold_model(source)
+        output = run(args.binary, "calibrate", source, "--data", data, "-o", path).stdout
+        check_automatic_choice(output, source, path, calibration)
+        check_accuracy(source, path, held_out)
+        # The quantized ranges depend on the other values.
+        assert [i.name for i in onnx.load(path).graph.input] == ["X", "threshold"]
+        operators = {n.op_type for n in onnx.load(path.with_suffix(".optimized.onnx")).graph.node}
+        assert "QLinearConv" in operators and not {"Conv", "Div", "Round"} & operators, operators
+        original, quantized = [ort.InferenceSession(str(p), cpu_session_options(), providers=["CPUExecutionProvider"]) for p in (source, path)]
+        for sample in held_out:
+            inputs = {"X": sample[None], "threshold": np.float32([1.5])}
+            expected, actual = original.run(None, inputs)[0], quantized.run(None, inputs)[0]
+            assert np.linalg.norm(actual - expected) < 0.05 * np.linalg.norm(expected), path.name
         print("[check] ranges behind Resize and AveragePool", flush=True)
         for opset in (17, 19):  # ONNX Runtime averages windows at the border differently from 19 on.
             source, path = root / f"resampling_{opset}.onnx", root / f"resampling_{opset}_int8.onnx"
@@ -431,7 +482,9 @@ def main():
             import quantize_rs
             report = quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True)
             assert dst.read_bytes() == default.read_bytes()
-            assert report.method == chosen and {m: round(e, 4) for m, e in report.output_errors.items()} == errors, report
+            assert report.method == chosen and report.output_errors.keys() == errors.keys(), report
+            # The CLI rounds to hundredths of a percent.
+            assert all(abs(report.output_errors[m] - error) < 0.000051 for m, error in errors.items()), (report, errors)
             report = quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), method="minmax")
             assert dst.read_bytes() == (root / "minmax.onnx").read_bytes()
             assert (report.method, report.output_errors) == ("minmax", {}), report

@@ -136,6 +136,9 @@ impl EvalOp for LinearResize {
 
 /// Interpolate along an axis with `old` elements, each a row of `inner` values.
 fn interpolate(data: &[f32], old: usize, inner: usize, positions: &[f32]) -> Vec<f32> {
+    if data.is_empty() {
+        return vec![]; // One of the sizes is zero.
+    }
     let mut result = Vec::with_capacity(data.len() / old * positions.len());
     for block in data.chunks_exact(old * inner) {
         for &position in positions {
@@ -239,6 +242,35 @@ mod tests {
             assert_eq!(resize("linear", coordinates, scales, size), expected);
             let with_sizes = resize("linear", coordinates, sizes, size);
             assert_eq!(with_sizes, expected, "{coordinates}");
+        }
+    }
+
+    #[test]
+    fn an_empty_image_stays_empty() {
+        for shape in [[1, 1, 0, 2], [1, 1, 2, 0]] {
+            let scales = TensorProto {
+                name: "scales".into(),
+                dims: vec![4],
+                data_type: DataType::Float as i32,
+                float_data: vec![1.0, 1.0, 2.0, 2.0],
+                ..Default::default()
+            };
+            let mode = AttributeProto {
+                name: "mode".into(),
+                r#type: AttributeType::String as i32,
+                s: "linear".into(),
+                ..Default::default()
+            };
+            let x = Tensor::zero::<f32>(&shape).unwrap();
+            let y = run_node(
+                13,
+                "Resize",
+                &["x", "", "scales"],
+                vec![mode],
+                vec![scales],
+                x,
+            );
+            assert_eq!(y.shape(), shape.map(|n| if n == 2 { 4 } else { n }));
         }
     }
 

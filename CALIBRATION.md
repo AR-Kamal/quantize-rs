@@ -59,8 +59,10 @@ the quantized value too. Excluded Conv nodes, AveragePool and model outputs keep
 FP32 value. Conv weights shared with a non-Conv use are rejected. `layer_bits` is
 exposed consistently but accepts only 8 in this path.
 
-Graph input/output names are preserved. Weights that are listed as model inputs too, as older
-exporters did, become constants. QDQ nodes appear before their consumers;
+Graph input/output names are preserved. Some models also list stored values as model inputs, so
+that callers can replace them. Those that a quantized range depends on, such as weights and
+biases, become constants. Others, such as a score threshold after the last Conv, can still be
+replaced. QDQ nodes appear before their consumers;
 generated activation names avoid graph and weight-QDQ names. Dropout is treated as a
 pass-through during calibration, unless it may run in training mode or its mask is used, and
 stays in the saved model. Transform validation

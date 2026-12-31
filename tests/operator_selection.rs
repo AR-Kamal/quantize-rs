@@ -194,6 +194,17 @@ fn malformed_attributes_payloads_and_ambiguous_graphs_fail_cleanly() {
         // The newer PyTorch exporter does this by default.
         assert_eq!(error.to_string().contains("external_data=False"), case == 5);
     }
+    // Only the location says where the values are. A leftover entry changes nothing.
+    let mut inline = base.clone();
+    let entry = pb::StringStringEntryProto {
+        key: "location".into(),
+        value: "weights.bin".into(),
+    };
+    inline.graph.as_mut().unwrap().initializer[0].external_data = vec![entry];
+    let inline = load(&inline);
+    assert_eq!(inline.count_external_data_initializers(), 0);
+    let selected = inline.select_weights(&QuantConfig::default()).unwrap();
+    assert_eq!(selected.len(), 1);
     let mut custom = base;
     custom.graph.as_mut().unwrap().node[0].domain = "custom".into();
     assert!(load(&custom)
