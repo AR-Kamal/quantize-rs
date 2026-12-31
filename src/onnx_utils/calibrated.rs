@@ -17,6 +17,18 @@ fn unsupported(reason: impl Into<String>) -> QuantizeError {
     }
 }
 
+/// Measured activations and how to quantize them.
+pub(crate) struct Activations<'a> {
+    pub(crate) stats: &'a HashMap<String, ActivationStats>,
+    pub(crate) method: CalibrationMethod,
+    pub(crate) kind: ActivationType,
+    /// Tensors that lost their ReLU. Quantizing them from zero upward replaces it.
+    pub(crate) rectified: HashSet<String>,
+    /// Whether other operators also read the quantized inputs of the selected ones. Runtimes
+    /// can then run an Add on integers, and the operator before it as well.
+    pub(crate) share: bool,
+}
+
 impl OnnxModel {
     /// Sample shape for static Conv calibration (excluding batch).
     ///
@@ -214,14 +226,12 @@ impl OnnxModel {
     pub(crate) fn save_calibrated(
         &mut self,
         weights: &[QdqWeightInput],
-        stats: &HashMap<String, ActivationStats>,
-        method: CalibrationMethod,
-        activation_type: ActivationType,
+        activations: &Activations,
         path: &str,
     ) -> Result<()> {
         let mut weights = weights.to_vec();
-        self.fit_conv_biases(&mut weights, stats, method)?;
-        self.save_calibrated_operators(&weights, stats, method, activation_type, path, &["Conv"])
+        self.fit_conv_biases(&mut weights, activations)?;
+        self.save_calibrated_operators(&weights, activations, path, &["Conv"])
     }
 
     /// Raise weight scales that are too small for the Conv bias.
@@ -233,8 +243,7 @@ impl OnnxModel {
     fn fit_conv_biases(
         &self,
         weights: &mut [QdqWeightInput],
-        stats: &HashMap<String, ActivationStats>,
-        method: CalibrationMethod,
+        activations: &Activations,
     ) -> Result<()> {
         let Some(graph) = self.proto.graph.as_ref() else {
             return Ok(());
@@ -262,7 +271,7 @@ impl OnnxModel {
                     .and_then(|name| initializers.get(name.as_str()))
                     .and_then(|tensor| f32_values(tensor));
                 if let Some(bias) = bias {
-                    let input = activation_params(stats, method, &node.input[0])?;
+                    let input = activations.params(&node.input[0])?;
                     fit_bias(weight, &bias, input.scale());
                 }
             }
@@ -273,9 +282,7 @@ impl OnnxModel {
     pub(crate) fn save_calibrated_operators(
         &mut self,
         weights: &[QdqWeightInput],
-        stats: &HashMap<String, ActivationStats>,
-        method: CalibrationMethod,
-        activation_type: ActivationType,
+        activations: &Activations,
         path: &str,
         operators: &[&str],
     ) -> Result<()> {
@@ -295,12 +302,14 @@ impl OnnxModel {
                     .get(1)
                     .is_some_and(|w| weight_names.contains(w.as_str()))
         };
-        let output_edges: HashSet<_> = graph
-            .node
-            .iter()
-            .filter(|n| selected(n))
-            .map(|n| n.output[0].clone())
-            .collect();
+        let selected_nodes = || graph.node.iter().filter(|n| selected(n));
+        // The node that computes one of these writes to a new name, and DequantizeLinear takes
+        // over the old one. All readers, including model outputs, then get the quantized value.
+        let mut output_edges = activations.rectified.clone();
+        output_edges.extend(selected_nodes().map(|n| n.output[0].clone()));
+        // These keep their floating-point value under the old name.
+        let mut input_edges: HashSet<_> = selected_nodes().map(|n| n.input[0].clone()).collect();
+        input_edges.retain(|edge| !output_edges.contains(edge));
         let mut used: HashSet<String> = graph
             .initializer
             .iter()
@@ -329,50 +338,53 @@ impl OnnxModel {
             ]);
         }
         let mut counter = 0;
-        let mut input_edges: HashMap<String, String> = HashMap::new();
+        let mut dequantized: HashMap<String, String> = HashMap::new();
         let mut nodes = Vec::new();
         for mut node in std::mem::take(&mut graph.node) {
-            if selected(&node) {
-                let edge = node.input[0].clone();
-                if !output_edges.contains(&edge) {
-                    let dq = if let Some(dq) = input_edges.get(&edge) {
-                        dq.clone()
-                    } else {
-                        let names = fresh_names(&mut used, &mut counter);
-                        let dq = names[2].clone();
-                        append_qdq(
-                            &mut nodes,
-                            &mut graph.initializer,
-                            stats,
-                            method,
-                            activation_type,
-                            &edge,
-                            &edge,
-                            &dq,
-                            &names,
-                        )?;
-                        input_edges.insert(edge, dq.clone());
-                        dq
-                    };
-                    node.input[0] = dq;
+            let quantized_inputs = if selected(&node) {
+                1
+            } else if activations.share && !needs_float_input(&node) {
+                node.input.len()
+            } else {
+                0
+            };
+            for input in node.input.iter_mut().take(quantized_inputs) {
+                if !input_edges.contains(input) {
+                    continue;
                 }
-                let edge = node.output[0].clone();
-                let names = fresh_names(&mut used, &mut counter);
-                node.output[0] = names[2].clone();
-                nodes.push(node);
+                if !dequantized.contains_key(input) {
+                    let names = fresh_names(&mut used, &mut counter);
+                    append_qdq(
+                        &mut nodes,
+                        &mut graph.initializer,
+                        activations,
+                        input,
+                        input,
+                        &names[2],
+                        &names,
+                    )?;
+                    dequantized.insert(input.clone(), names[2].clone());
+                }
+                input.clone_from(&dequantized[input.as_str()]);
+            }
+            let mut renamed = Vec::new();
+            for output in &mut node.output {
+                if output_edges.contains(output) {
+                    let names = fresh_names(&mut used, &mut counter);
+                    renamed.push((std::mem::replace(output, names[2].clone()), names));
+                }
+            }
+            nodes.push(node);
+            for (edge, names) in &renamed {
                 append_qdq(
                     &mut nodes,
                     &mut graph.initializer,
-                    stats,
-                    method,
-                    activation_type,
-                    &edge,
+                    activations,
+                    edge,
                     &names[2],
-                    &edge,
-                    &names,
+                    edge,
+                    names,
                 )?;
-            } else {
-                nodes.push(node);
             }
         }
         graph.node = nodes;
@@ -437,49 +449,61 @@ fn fresh_names(used: &mut HashSet<String>, counter: &mut usize) -> [String; 5] {
     }
 }
 
-/// Activation parameters of one tensor. Both integer types use this scale.
-fn activation_params(
-    stats: &HashMap<String, ActivationStats>,
-    method: CalibrationMethod,
-    edge: &str,
-) -> Result<QuantParams> {
-    let stat = stats
-        .get(edge)
-        .ok_or_else(|| unsupported(format!("missing activation statistics for tensor '{edge}'")))?;
-    if stat.count() == 0 {
-        return Err(unsupported(format!(
-            "no finite activation samples for '{edge}'"
-        )));
-    }
-    let (min, max) = calculate_optimal_range_from_stats(stat, method);
-    if !min.is_finite() || !max.is_finite() || min > max {
-        return Err(unsupported(format!(
-            "invalid activation range for '{edge}'"
-        )));
-    }
-    // Include zero, including for positive-only and constant activations.
-    let params = QuantParams::from_range(min.min(0.0), max.max(0.0));
-    if !params.scale().is_finite() || params.scale() <= 0.0 {
-        return Err(unsupported(format!(
-            "activation scale overflow for '{edge}'"
-        )));
-    }
-    Ok(params)
+/// Whether an operator that is not quantized should keep the floating-point value of a tensor
+/// that is quantized for others.
+///
+/// A Conv that was not selected keeps its precise input. AveragePool does because it was much
+/// slower on integers in ONNX Runtime.
+fn needs_float_input(node: &NodeProto) -> bool {
+    matches!(node.op_type.as_str(), "Conv" | "AveragePool")
 }
 
-#[allow(clippy::too_many_arguments)]
+impl Activations<'_> {
+    /// Quantization parameters of one tensor. Both integer types use this scale.
+    fn params(&self, edge: &str) -> Result<QuantParams> {
+        let stat = self.stats.get(edge).ok_or_else(|| {
+            unsupported(format!("missing activation statistics for tensor '{edge}'"))
+        })?;
+        if stat.count() == 0 {
+            return Err(unsupported(format!(
+                "no finite activation samples for '{edge}'"
+            )));
+        }
+        let (min, max) = calculate_optimal_range_from_stats(stat, self.method);
+        if !min.is_finite() || !max.is_finite() || min > max {
+            return Err(unsupported(format!(
+                "invalid activation range for '{edge}'"
+            )));
+        }
+        let (min, max) = if self.rectified.contains(edge) {
+            // The lowest integer has to be zero. A range without width would be centered on
+            // zero instead, so an activation that was always zero gets a tiny one.
+            (0.0, max.max(1e-6))
+        } else {
+            // Include zero, including for positive-only and constant activations.
+            (min.min(0.0), max.max(0.0))
+        };
+        let params = QuantParams::from_range(min, max);
+        if !params.scale().is_finite() || params.scale() <= 0.0 {
+            return Err(unsupported(format!(
+                "activation scale overflow for '{edge}'"
+            )));
+        }
+        Ok(params)
+    }
+}
+
+/// Quantize `input` to `output` with the parameters measured for `edge`.
 fn append_qdq(
     nodes: &mut Vec<NodeProto>,
     tensors: &mut Vec<TensorProto>,
-    stats: &HashMap<String, ActivationStats>,
-    method: CalibrationMethod,
-    activation_type: ActivationType,
+    activations: &Activations,
     edge: &str,
     input: &str,
     output: &str,
     names: &[String; 5],
 ) -> Result<()> {
-    let params = activation_params(stats, method, edge)?;
+    let params = activations.params(edge)?;
     tensors.push(TensorProto {
         name: names[0].clone(),
         data_type: tensor_proto::DataType::Float as i32,
@@ -487,7 +511,7 @@ fn append_qdq(
         ..Default::default()
     });
     // Both types represent the same real values; UINT8 only shifts the integers by 128.
-    let (data_type, zero_point) = match activation_type {
+    let (data_type, zero_point) = match activations.kind {
         ActivationType::UInt8 => (
             tensor_proto::DataType::Uint8,
             (i16::from(params.zero_point()) + 128) as u8,

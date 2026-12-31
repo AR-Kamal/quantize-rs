@@ -303,6 +303,203 @@ fn test_batch_norm_is_merged_only_for_selected_per_channel_weights() {
     }
 }
 
+fn node(op: &str, inputs: &[&str], output: &str) -> pb::NodeProto {
+    pb::NodeProto {
+        op_type: op.into(),
+        input: inputs.iter().map(|s| s.to_string()).collect(),
+        output: vec![output.into()],
+        ..Default::default()
+    }
+}
+
+/// `model()` with other nodes. Each Conv `weight` is a 1x1 kernel with these values.
+fn graph_model(
+    nodes: Vec<pb::NodeProto>,
+    weights: &[(&str, [i64; 2], &[f32])],
+    outputs: Vec<pb::ValueInfoProto>,
+) -> pb::ModelProto {
+    let mut m = model();
+    let g = m.graph.as_mut().unwrap();
+    let weight = |(name, dims, values): &(&str, [i64; 2], &[f32])| pb::TensorProto {
+        name: name.to_string(),
+        dims: vec![dims[0], dims[1], 1, 1],
+        data_type: DataType::Float as i32,
+        float_data: values.to_vec(),
+        ..Default::default()
+    };
+    g.initializer = weights.iter().map(weight).collect();
+    g.node = nodes;
+    g.output = outputs;
+    m
+}
+
+/// Calibrate with `minmax` and return the saved graph.
+fn calibrated(
+    model: &pb::ModelProto,
+    sample: [f32; 4],
+    kind: ActivationType,
+    excluded: &[&str],
+) -> pb::GraphProto {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("source.onnx"), dir.path().join("out.onnx"));
+    std::fs::write(&src, model.encode_to_vec()).unwrap();
+    let mut config = QuantConfig::int8()
+        .with_per_channel(true)
+        .with_calibration(CalibrationMethod::MinMax);
+    config.excluded_layers = excluded.iter().map(|s| s.to_string()).collect();
+    quantize_static_with_options(
+        src.to_str().unwrap(),
+        dst.to_str().unwrap(),
+        &CalibrationDataset::from_samples(vec![sample.to_vec()], vec![1, 2, 2]).unwrap(),
+        config,
+        StaticQuantizationOptions::default().with_activation_type(kind),
+    )
+    .unwrap();
+    let loaded = OnnxModel::load(&dst).unwrap();
+    assert!(loaded.validate_connectivity().valid);
+    pb::ModelProto::decode(std::fs::read(&dst).unwrap().as_slice())
+        .unwrap()
+        .graph
+        .unwrap()
+}
+
+/// The node that computes a tensor.
+fn producer<'a>(graph: &'a pb::GraphProto, name: &str) -> &'a pb::NodeProto {
+    let mut nodes = graph.node.iter();
+    nodes.find(|n| n.output.iter().any(|o| o == name)).unwrap()
+}
+
+/// For a dequantized tensor: the tensor that was quantized, the scale and the raw zero point.
+fn quantization<'a>(graph: &'a pb::GraphProto, name: &str) -> (&'a str, f32, u8) {
+    let dq = producer(graph, name);
+    assert_eq!(dq.op_type, "DequantizeLinear", "{name}");
+    let q = producer(graph, &dq.input[0]);
+    assert_eq!(q.op_type, "QuantizeLinear", "{name}");
+    assert_eq!(q.input[1..], dq.input[1..]);
+    let tensor = |name: &String| graph.initializer.iter().find(|t| t.name == *name).unwrap();
+    let zero_point = tensor(&q.input[2]).raw_data[0];
+    (&q.input[0], tensor(&q.input[1]).float_data[0], zero_point)
+}
+
+#[test]
+fn test_relus_are_replaced_by_quantization_from_zero() {
+    // A residual block: the ReLUs after the Conv and after the Add both feed another Conv.
+    let mut m = graph_model(
+        vec![
+            node("Conv", &["X", "first"], "c"),
+            node("Relu", &["c"], "r"),
+            node("Conv", &["r", "second"], "s"),
+            node("Add", &["s", "r"], "a"),
+            node("Clip", &["a", "zero", "six"], "b"),
+            node("Conv", &["b", "third"], "Y"),
+        ],
+        &[
+            ("first", [2, 1], &[1.0, -2.0]),
+            ("second", [2, 2], &[1.0, 0.5, -1.0, 1.0]),
+            ("third", [1, 2], &[1.0, 1.0]),
+        ],
+        vec![value("Y", &[1, 1, 2, 2]), value("r", &[1, 2, 2, 2])],
+    );
+    for (name, number) in [("zero", 0.0), ("six", 6.0)] {
+        m.graph.as_mut().unwrap().initializer.push(pb::TensorProto {
+            name: name.into(),
+            data_type: DataType::Float as i32,
+            float_data: vec![number],
+            ..Default::default()
+        });
+    }
+    for (kind, lowest) in [(ActivationType::UInt8, 0), (ActivationType::Int8, 128)] {
+        let g = calibrated(&m, [-1.0, 2.0, 0.5, -4.0], kind, &[]);
+        let count = |op: &str| g.node.iter().filter(|n| n.op_type == op).count();
+        assert_eq!((count("Relu"), count("Clip")), (0, 0));
+        // The first ReLU output is also a model output and keeps its name.
+        assert_eq!(g.output, m.graph.as_ref().unwrap().output);
+        // X, r, s, b and Y. The values before the ReLUs are not quantized.
+        assert_eq!(count("QuantizeLinear"), 5);
+        assert!(g.initializer.iter().all(|t| t.name != "six"));
+        // The largest values are 8 after the first ReLU, and 6 after the Clip.
+        for (name, operator, largest) in [("r", "Conv", 8.0), ("b", "Add", 6.0)] {
+            let (before, scale, zero_point) = quantization(&g, name);
+            assert_eq!(producer(&g, before).op_type, operator);
+            assert!(
+                (scale * 255.0 / largest - 1.0).abs() < 1e-6,
+                "{name}: {scale}"
+            );
+            assert_eq!(zero_point, lowest, "{name}");
+        }
+        // The Add reads quantized values only, so a runtime can run it on integers.
+        let add = g.node.iter().find(|n| n.op_type == "Add").unwrap();
+        for input in &add.input {
+            quantization(&g, input);
+        }
+    }
+}
+
+#[test]
+fn test_readers_of_a_quantized_input() {
+    // "a" is quantized because the Conv with "selected" reads it.
+    let pool = pb::NodeProto {
+        attribute: vec![pb::AttributeProto {
+            name: "kernel_shape".into(),
+            r#type: pb::attribute_proto::AttributeType::Ints as i32,
+            ints: vec![1, 1],
+            ..Default::default()
+        }],
+        ..node("AveragePool", &["a"], "pool")
+    };
+    let outputs = ["mul", "conv", "pool", "excluded", "a"];
+    let m = graph_model(
+        vec![
+            node("Add", &["X", "X"], "before"),
+            node("Relu", &["before"], "a"),
+            // Reads "a" before the first Conv does.
+            node("Mul", &["a", "a"], "mul"),
+            node("Conv", &["a", "selected"], "conv"),
+            pool,
+            node("Conv", &["a", "sensitive"], "excluded"),
+        ],
+        &[("selected", [1, 1], &[1.0]), ("sensitive", [1, 1], &[1.0])],
+        outputs.map(|name| value(name, &[1, 1, 2, 2])).into(),
+    );
+    let g = calibrated(
+        &m,
+        [-1.0, 2.0, 0.5, -4.0],
+        ActivationType::UInt8,
+        &["sensitive"],
+    );
+    assert_eq!(
+        g.output.iter().map(|o| &o.name).collect::<Vec<_>>(),
+        outputs
+    );
+    // The model output, AveragePool and the excluded Conv keep the precise value and its ReLU.
+    assert_eq!(producer(&g, "a").op_type, "Relu");
+    assert_eq!(producer(&g, "pool").input[0], "a");
+    assert_eq!(producer(&g, "excluded").input[0], "a");
+    let mul = producer(&g, "mul");
+    assert_eq!(quantization(&g, &mul.input[0]).0, "a");
+    assert_eq!(mul.input[0], mul.input[1]);
+    let conv = producer(&g, quantization(&g, "conv").0);
+    assert_eq!(conv.input[0], mul.input[0]);
+}
+
+#[test]
+fn test_a_relu_that_was_always_zero_still_cuts_off_negative_values() {
+    let m = graph_model(
+        vec![
+            node("Conv", &["X", "first"], "c"),
+            node("Relu", &["c"], "r"),
+            node("Conv", &["r", "second"], "Y"),
+        ],
+        &[("first", [1, 1], &[-1.0]), ("second", [1, 1], &[1.0])],
+        vec![value("Y", &[1, 1, 2, 2])],
+    );
+    for (kind, lowest) in [(ActivationType::UInt8, 0), (ActivationType::Int8, 128)] {
+        let g = calibrated(&m, [1.0, 2.0, 3.0, 4.0], kind, &[]);
+        assert!(g.node.iter().all(|n| n.op_type != "Relu"));
+        assert_eq!(quantization(&g, "r").2, lowest);
+    }
+}
+
 #[test]
 fn test_per_channel_weights_are_always_symmetric() {
     let dir = tempfile::tempdir().unwrap();

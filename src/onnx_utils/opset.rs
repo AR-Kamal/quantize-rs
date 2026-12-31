@@ -373,7 +373,7 @@ impl Upgrade {
 }
 
 /// FP32 values of an initializer or Constant node in this graph.
-fn constant_values(graph: &GraphProto, name: &str) -> Option<Vec<f32>> {
+pub(super) fn constant_values(graph: &GraphProto, name: &str) -> Option<Vec<f32>> {
     let initializer = graph.initializer.iter().find(|t| t.name == name);
     let tensor = initializer.or_else(|| {
         let mut nodes = graph.node.iter().filter(|n| n.op_type == "Constant");

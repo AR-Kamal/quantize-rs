@@ -69,6 +69,7 @@ def quantize_with_calibration(
 
     Requires one fixed FP32 NCHW input, batch 1 and opset >= 13.
     Weights use their own ranges. Only selected Conv boundaries receive QDQ.
+    A ReLU or ReLU6 whose output is quantized next is replaced by that QDQ.
     INT4/native_int4 and missing calibration_data are rejected. num_samples is
     retained but unused; sample_shape, if supplied, must match the dataset.
     layer_bits accepts only 8; exclusions match Conv initializer names.

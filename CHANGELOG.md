@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Behavioral change:** static Conv calibration now removes a ReLU or ReLU6 whose output is
+  quantized next, because quantizing from zero upward cuts off the same values. Before, the Conv
+  output was quantized once before the ReLU and once after it. Operators such as Add now also read
+  the quantized value of an activation that they share with a selected Conv. On the tested x64 CPU
+  with one thread, MobileNetV2 took 4.6 ms instead of 7.6 ms (FP32 8.7 ms) and ResNet-18 11.0 ms
+  instead of 12.6 ms (FP32 30.0 ms); SqueezeNet did not change. MobileNetV2 accuracy was 77.37%
+  instead of 76.00% (FP32 78.21%). There is no option for the old output. `validate` and
+  `benchmark` account for the removed nodes. See [ReLU and ReLU6](CALIBRATION.md#relu-and-relu6)
+  and the [measurements](eval/VISION_EVALUATION.md#removing-relu).
+- The README explains how to fix the error `kstring@2.0.5 requires rustc 1.96.0`, which some Rust
+  projects get when they add quantize-rs.
+
 ## [0.11.1] - 2026-12-26
 
 ### Changed

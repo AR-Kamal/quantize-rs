@@ -3,8 +3,9 @@
 Static Conv calibration measured on three pretrained ImageNet CNNs. It works well on
 ResNet-18 and loses a lot of accuracy on MobileNetV2 with `minmax`. v0.10.0 could not
 calibrate the converted SqueezeNet graph; this now works. The results led to new defaults: the
-`percentile:99.99` method, UINT8 activations and merging BatchNormalization. They are bounded to one CPU and runtime and are not general accuracy
-or speed claims.
+`percentile:99.99` method, UINT8 activations and merging BatchNormalization. Later,
+[removing ReLU nodes](#removing-relu) recovered most of the MobileNetV2 loss. The results are bounded
+to one CPU and runtime and are not general accuracy or speed claims.
 
 ## Method comparison
 
@@ -97,6 +98,39 @@ Per-channel was faster on all three models, and only with it did MobileNetV2 bea
 not more accurate overall: SqueezeNet lost slightly, and the other two differences are within
 their intervals. The default was changed for the speed.
 
+## Removing ReLU
+
+[Full record](results/vision-relu-cpu.json): all three models as converted, on the same 2,625
+images, calibrated with the default settings by 0.11.0 and by the version after 0.11.1. The newer
+one [replaces ReLU nodes by quantization](../CALIBRATION.md#relu-and-relu6) and lets operators
+such as Add read the quantized value of a shared activation. Calibration is the same in 0.11.0
+and 0.11.1.
+
+| Model | FP32 | 0.11.0 | Current | Current minus 0.11.0, top-1 points |
+|-------|------|------|------|------|
+| ResNet-18 | 75.31%, 30.0 ms | 75.24%, 12.6 ms | 75.16%, **11.0 ms** | -0.08 [-0.37, +0.22] |
+| MobileNetV2 | 78.21%, 8.7 ms | 76.00%, 7.6 ms | **77.37%, 4.6 ms** | +1.37 [+0.45, +2.29] |
+| SqueezeNet | 59.66%, 6.3 ms | 58.55%, 4.4 ms | 58.55%, 4.4 ms | 0.00 [-0.59, +0.59] |
+
+ONNX Runtime now runs all 10 Add nodes of MobileNetV2 on integers instead of 1, and the
+optimized graph has 1 QuantizeLinear node instead of 46.
+
+Further tests, not part of the record:
+
+- **The MobileNetV2 result varies with tiny changes.** Six copies of each model with every
+  activation range moved randomly by up to 0.5% lost 1.5 to 2.8 points against FP32 with 0.11.0
+  (mean 2.2) and 0.2 to 0.9 with the current version (mean 0.5).
+- **Removing the nodes is exact.** Putting every removed ReLU back gave bit-identical outputs
+  without graph optimizations, on these models and on 14 other architectures.
+- **No other architecture became slower.** With one thread, 17 more models, mostly from torchvision
+  and with random weights, ran at least as fast as with 0.11.0, within 2%. ResNet-50 went from 2.6
+  to 3.2 times the FP32 speed.
+- **With four threads,** MobileNetV2 ran 2.2 times as fast as FP32, against 0.9 times with 0.11.0.
+  These timings vary by about 10% between runs.
+- **`minmax` stays closer to FP32.** On MobileNetV2 (FP32 78.21%) it reached 74.65%
+  instead of 67.18%. On SqueezeNet it now matches FP32 (59.66%); with 0.11.0 it was 1.18 points
+  above it.
+
 ## Findings
 
 - **`minmax` is unsafe for MobileNetV2.** `percentile:99.99` recovers most of the loss,
@@ -156,6 +190,8 @@ python eval/vision_evaluation.py --binary target/release/quantize-rs \
   --first-image 1300 --images 2625
 python eval/vision_evaluation.py --binary target/release/quantize-rs \
   --skip-folded --methods default default+pertensor --first-image 1300 --images 2625
+python eval/vision_evaluation.py --binary target/release/quantize-rs --baseline path/to/quantize-rs-0.11.0 \
+  --skip-folded --methods default default+baseline --first-image 1300 --images 2625
 ```
 
 The dataset download is 342 MB and the runs took 7 to 15 minutes each on the recorded machine. This is

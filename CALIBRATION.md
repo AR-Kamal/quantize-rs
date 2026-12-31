@@ -30,6 +30,8 @@ now supports fixed FP32 `[1,K]` inputs through Rust and CLI.
 - ONNX default-domain opset >= 13. Convert older models before calibration.
 - BatchNormalization after a selected Conv is [merged](#batchnormalization) with
   per-channel weights.
+- A ReLU or ReLU6 whose output is quantized next is [replaced](#relu-and-relu6) by that
+  quantization.
 - Inline FP32 Conv weights. Weight quantization may be per-tensor or axis-0
   per-channel, symmetric or asymmetric. Per-channel weights are always symmetric. Other operator weights stay FP32.
 - Scalar asymmetric UINT8 activation quantization, or INT8 on request. Zero is included in
@@ -48,8 +50,10 @@ graphs. A different backend or automatic shape guessing is not part of this chan
 `excluded_layers` and `min_elements` select Conv weight initializers. Excluded Conv
 nodes receive no new local QDQ; they can still consume a quantized activation from
 a selected upstream Conv. A selected Conv output is quantized for all consumers.
-Shared data inputs reuse one QDQ pair. Conv weights shared with a non-Conv use are
-rejected. `layer_bits` is exposed consistently but accepts only 8 in this path.
+Its data input is quantized once, and other operators that read the same tensor get
+the quantized value too. Excluded Conv nodes, AveragePool and model outputs keep the
+FP32 value. Conv weights shared with a non-Conv use are rejected. `layer_bits` is
+exposed consistently but accepts only 8 in this path.
 
 Graph input/output names are preserved. QDQ nodes appear before their consumers;
 generated activation names avoid graph and weight-QDQ names. Dropout is treated as a
@@ -163,6 +167,31 @@ merging. Runtimes store the bias of an integer Conv as INT32 in steps of
 `input scale * weight scale`, which would overflow for such a channel. Calibration raises the
 weight scale of these channels until the bias fits, whether or not anything was merged. Their
 weights lose precision only where they are negligible compared to the bias.
+
+## ReLU and ReLU6
+
+A ReLU is removed if its output is quantized next, which is the case directly after a selected
+Conv, or if a selected Conv reads the output. The quantized range starts at zero, so
+quantization cuts off negative values by itself and the result is exactly the same. A Clip from
+zero to a constant limit, such as ReLU6, is removed for the same reason: the measured range
+never exceeds the limit.
+
+ONNX Runtime can then run more of the model on integers. Before, a Conv output was quantized,
+converted back for the ReLU and quantized again, and an Add after it stayed in FP32. See the
+[measurements](eval/VISION_EVALUATION.md#removing-relu).
+
+A ReLU stays in the model in these cases:
+
+- Another operator or a model output uses the value before the ReLU.
+- An AveragePool reads the output. It was much slower on integers, so it stays in FP32.
+- The ReLU does not follow a selected Conv, and an excluded Conv or a model output needs its
+  FP32 output.
+
+The quantization now does the work of the ReLU. Do not deploy the model with a tool that strips
+the QDQ pairs and runs the rest in floating point.
+
+**Changed after 0.11.1:** earlier versions kept every ReLU, and only selected Conv nodes read
+the quantized value of a shared input.
 
 ## Migration from v0.9
 

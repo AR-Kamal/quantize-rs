@@ -136,7 +136,8 @@ fn quantize(
 ///
 /// Requires representative calibration_data (.npy), opset >= 13, and one fixed
 /// FP32 NCHW input with batch 1. Weight ranges remain weight-derived; activation
-/// ranges produce real QDQ pairs. Other operators stay floating point.
+/// ranges produce real QDQ pairs. Other operators stay floating point. A ReLU or
+/// ReLU6 whose output is quantized next is replaced by that quantization.
 /// excluded_layers and min_elements select Conv weights. layer_bits accepts
 /// only 8 in this path. INT4/native_int4 and random calibration are rejected.
 /// num_samples is retained for signature compatibility but unused with data.

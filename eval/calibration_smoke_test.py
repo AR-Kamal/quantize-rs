@@ -71,6 +71,53 @@ def build_batch_norm_model(path, dead_channel=False):
     onnx.save(model, path)
 
 
+def build_relu_model(path, pool=False):
+    """Residual block: Conv -> Relu -> Conv -> Add with the Relu output -> ReLU6 -> Conv.
+
+    pool puts an AveragePool between the first Relu and the second Conv.
+    """
+    rng = np.random.default_rng(56)
+    nodes = [helper.make_node("Conv", ["X", "w0"], ["c"], kernel_shape=[1, 1]), helper.make_node("Relu", ["c"], ["r"])]
+    if pool:
+        nodes.append(helper.make_node("AveragePool", ["r"], ["p"], kernel_shape=[3, 3], pads=[1] * 4))
+    nodes += [helper.make_node("Conv", ["p" if pool else "r", "w1"], ["s"], kernel_shape=[1, 1]), helper.make_node("Add", ["s", "r"], ["a"]),
+              helper.make_node("Clip", ["a", "zero", "six"], ["b"]), helper.make_node("Conv", ["b", "w2"], ["Y"], kernel_shape=[1, 1])]
+    tensors = [numpy_helper.from_array(np.float32(value), name) for name, value in [("zero", 0), ("six", 6)]]
+    tensors += [numpy_helper.from_array(rng.normal(0, 2, (outputs, inputs, 1, 1)).astype(np.float32), f"w{i}")
+                for i, (inputs, outputs) in enumerate([(3, 4), (4, 4), (4, 2)])]
+    graph = helper.make_graph(nodes, "relu_smoke", [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 3, 8, 8])],
+                              [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 2, 8, 8])], tensors)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    model.ir_version = 8
+    onnx.checker.check_model(model)
+    onnx.save(model, path)
+
+
+def check_removed_relus(src, dst, samples, expected):
+    """Putting the removed Relu and Clip nodes back before their QuantizeLinear must not change any output bit."""
+    source, model = onnx.load(src).graph, onnx.load(dst)
+    graph, nodes = model.graph, []
+    kept = {n.output[0] for n in graph.node if n.op_type in ("Relu", "Clip")}
+    removed = {n.output[0]: n for n in source.node if n.op_type in ("Relu", "Clip") and n.output[0] not in kept}
+    assert len(removed) == expected, (dst.name, sorted(removed))
+    dequantized = {n.input[0]: n.output[0] for n in graph.node if n.op_type == "DequantizeLinear"}
+    for node in graph.node:
+        if node.op_type == "QuantizeLinear" and dequantized[node.output[0]] in removed:
+            relu = removed.pop(dequantized[node.output[0]])
+            nodes.append(helper.make_node(relu.op_type, [node.input[0], *relu.input[1:]], [node.input[0] + "_relu"]))
+            node.input[0] += "_relu"
+        nodes.append(node)
+    assert not removed, (dst.name, "not quantized", sorted(removed))
+    names = {t.name for t in graph.initializer}
+    limits = [t for t in source.initializer if t.name in ("zero", "six") and t.name not in names]
+    model.graph.CopyFrom(helper.make_graph(nodes, graph.name, graph.input, graph.output, [*graph.initializer, *limits]))
+    options = cpu_session_options()
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    ours, restored = [ort.InferenceSession(m, options, providers=["CPUExecutionProvider"]) for m in (str(dst), model.SerializeToString())]
+    for sample in samples:
+        np.testing.assert_array_equal(ours.run(None, {"X": sample[None]})[0], restored.run(None, {"X": sample[None]})[0], err_msg=dst.name)
+
+
 def run(binary, *args, ok=True):
     p = subprocess.run([binary, *map(str, args)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     if ok and p.returncode:
@@ -78,6 +125,24 @@ def run(binary, *args, ok=True):
     if not ok and p.returncode == 0:
         raise AssertionError("invalid configuration unexpectedly succeeded")
     return p
+
+
+def with_integer_biases(path):
+    """The model with every Conv bias rounded to the INT32 steps of an integer Conv, input scale * weight scale.
+
+    ONNX Runtime rounds them when it fuses the QDQ pairs. Without this, an output within about 0.001 steps of a
+    rounding boundary can differ by one step (measured: about 1 in 1,000 outputs).
+    """
+    model = onnx.load(path)
+    tensors = {t.name: t for t in model.graph.initializer}
+    scales = {n.output[0]: numpy_helper.to_array(tensors[n.input[1]]).astype(np.float64)
+              for n in model.graph.node if n.op_type == "DequantizeLinear"}
+    for node in model.graph.node:
+        if node.op_type == "Conv" and len(node.input) > 2 and node.input[0] in scales and node.input[1] in scales:
+            bias, step = tensors[node.input[2]], scales[node.input[0]] * scales[node.input[1]]
+            rounded = np.round(numpy_helper.to_array(bias) / step) * step
+            bias.CopyFrom(numpy_helper.from_array(rounded.astype(np.float32), bias.name))
+    return model.SerializeToString()
 
 
 def check_accuracy(src, dst, samples):
@@ -92,6 +157,9 @@ def check_accuracy(src, dst, samples):
     optimized_options.log_severity_level = 3
     optimized_options.optimized_model_filepath = str(dst.with_suffix(".optimized.onnx"))
     fused = ort.InferenceSession(str(dst), optimized_options, providers=["CPUExecutionProvider"])
+    exact_options = cpu_session_options()
+    exact_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    exact = ort.InferenceSession(with_integer_biases(dst), exact_options, providers=["CPUExecutionProvider"])
     for sample_index, sample in enumerate(samples):
         inputs = {"X": sample[None]}
         expected = ref.run(None, inputs)[0]
@@ -107,7 +175,7 @@ def check_accuracy(src, dst, samples):
             np.savez(dst.with_suffix(".failure.npz"), input=sample[None], expected=expected,
                      unoptimized=a, optimized=b)
         assert all(error < 0.05 for error in errors.values()), f"{context}: relative RMSE {errors}, limit=0.05"
-        np.testing.assert_allclose(a, b, atol=1e-5, rtol=1e-4, err_msg=context)
+        np.testing.assert_allclose(exact.run(None, inputs)[0], b, atol=1e-5, rtol=1e-4, err_msg=context)
 
 
 def main():
@@ -185,6 +253,25 @@ def main():
             path = root / f"{name}.onnx"
             run(args.binary, "calibrate", dead_src, "--data", data, "-o", path, *flags)
             check_accuracy(dead_src, path, held_out)
+        print("[check] ReLU replaced by quantization", flush=True)
+        relu_src, pool_src = root / "relu.onnx", root / "relu_pool.onnx"
+        build_relu_model(relu_src)
+        build_relu_model(pool_src, pool=True)
+        for name, source, flags, removed in [("relu_default", relu_src, [], 2), ("relu_minmax", relu_src, ["--method", "minmax"], 2),
+                                             ("relu_signed", relu_src, ["--activation-type", "int8"], 2),
+                                             ("relu_per_tensor", relu_src, ["--per-tensor"], 2), ("relu_pool_kept", pool_src, [], 1)]:
+            path = root / f"{name}.onnx"
+            run(args.binary, "calibrate", source, "--data", data, "-o", path, *flags)
+            check_accuracy(source, path, held_out)
+            check_removed_relus(source, path, held_out, removed)
+            assert json.loads(run(args.binary, "validate", source, path, "--format", "json").stdout)["validation_passed"]
+            assert json.loads(run(args.binary, "benchmark", source, path, "--format", "json").stdout)["structure_preserved"], name
+        # Every Conv and the Add run on integers. AveragePool must not, because that is slow.
+        operators = [n.op_type for n in onnx.load(root / "relu_default.optimized.onnx").graph.node]
+        assert (operators.count("QLinearConv"), operators.count("QLinearAdd")) == (3, 1), operators
+        assert not {"Conv", "Add", "Relu", "Clip"} & set(operators), operators
+        operators = [n.op_type for n in onnx.load(root / "relu_pool_kept.optimized.onnx").graph.node]
+        assert operators.count("QLinearConv") == 3 and "QLinearAveragePool" not in operators, operators
         dst = root / "excluded.onnx"
         run(args.binary, "calibrate", src, "--data", data, "-o", dst, "--exclude", "second.weight", "--method", "minmax")
         g = onnx.load(dst).graph

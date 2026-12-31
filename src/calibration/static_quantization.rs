@@ -2,7 +2,9 @@
 
 use super::{methods::ActivationType, ActivationEstimator, CalibrationDataset};
 use crate::errors::Result;
+use crate::onnx_utils::Activations;
 use crate::{OnnxModel, QuantConfig, QuantizeError, Quantizer};
+use std::collections::HashSet;
 
 /// Options for [`quantize_static_with_options`] beyond [`QuantConfig`].
 ///
@@ -51,6 +53,10 @@ impl StaticQuantizationOptions {
 /// element counts apply to Conv weights; a shared activation can still carry
 /// the quantized output of a selected upstream Conv. Activation ranges use the
 /// 99.99th percentile unless `config.calibration_method` is set.
+///
+/// A ReLU or ReLU6 whose output is quantized next is removed, because quantizing from zero
+/// upward cuts off the same values. Operators that share the input of a selected Conv read its
+/// quantized value too, except AveragePool and Conv nodes that are not selected.
 ///
 /// `QuantConfig::int8()` uses one scale per weight tensor. `with_per_channel(true)` is
 /// recommended and is the default of the CLI and Python calibration: it ran faster on every
@@ -110,13 +116,13 @@ pub fn quantize_static_with_options(
     // Validate method values even when callers construct the enum directly.
     let method = config.calibration_method.unwrap_or_default();
     let _: super::methods::CalibrationMethod = method.to_string().parse()?;
-    let (mut weights, mut edges) = model.calibration_plan(&config)?;
+    let (weights, _) = model.calibration_plan(&config)?;
+    let selected = weights.into_iter().map(|w| w.name).collect();
     if options.fold_batch_norm && config.per_channel {
-        let selected = weights.iter().map(|w| w.name.clone()).collect();
-        if model.fold_batch_norm(&selected) > 0 {
-            (weights, edges) = model.calibration_plan(&config)?;
-        }
+        model.fold_batch_norm(&selected);
     }
+    let rectified = model.remove_redundant_relus(&selected);
+    let (weights, edges) = model.calibration_plan(&config)?;
     let outputs = Quantizer::new(config).quantize_weights(&weights)?;
     if outputs
         .iter()
@@ -127,8 +133,9 @@ pub fn quantize_static_with_options(
         });
     }
     let weights: Vec<_> = outputs.into_iter().map(|o| o.qdq).collect();
-    // Inference uses the source file. Merging keeps the names and values of all
-    // remaining tensors, so the statistics apply to the merged model.
+    // Inference uses the source file. Merging keeps the names and values of all remaining
+    // tensors, so the statistics apply to the merged model. A tensor that lost its ReLU gets
+    // its values back when it is quantized.
     let mut estimator = ActivationEstimator::for_tensors(model, input_path, &edges)?;
     estimator.calibrate_quiet(dataset)?;
     let stats = estimator
@@ -137,13 +144,14 @@ pub fn quantize_static_with_options(
         .map(|(k, v)| (k, v.clone()))
         .collect();
     let mut model = estimator.into_model();
-    model.save_calibrated(
-        &weights,
-        &stats,
+    let activations = Activations {
+        stats: &stats,
         method,
-        options.activation_type,
-        output_path,
-    )
+        kind: options.activation_type,
+        rectified,
+        share: true,
+    };
+    model.save_calibrated(&weights, &activations, output_path)
 }
 
 /// Experimental activation QDQ for fixed-input MatMul/Gemm feed-forward graphs.
@@ -204,13 +212,14 @@ pub fn quantize_static_matrix(
         .map(|(k, v)| (k, v.clone()))
         .collect();
     let mut model = estimator.into_model();
-    // Unsigned activations have not been evaluated for matrix graphs.
-    model.save_calibrated_operators(
-        &weights,
-        &stats,
+    // Unsigned activations, shared quantized inputs and removing ReLUs have not been evaluated
+    // for matrix graphs.
+    let activations = Activations {
+        stats: &stats,
         method,
-        ActivationType::Int8,
-        output_path,
-        &["MatMul", "Gemm"],
-    )
+        kind: ActivationType::Int8,
+        rectified: HashSet::new(),
+        share: false,
+    };
+    model.save_calibrated_operators(&weights, &activations, output_path, &["MatMul", "Gemm"])
 }

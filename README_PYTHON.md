@@ -92,7 +92,8 @@ quantize_rs.quantize_with_calibration(
 This function runs real inference to measure selected Conv activation tensors,
 then inserts activation QuantizeLinear/DequantizeLinear pairs. Conv weights use
 their own ranges. By default, BatchNormalization directly after a selected
-Conv is merged into it. Other operators remain floating point.
+Conv is merged into it. A ReLU or ReLU6 whose output is quantized next is removed,
+because the quantization does the same. Other operators remain floating point.
 
 | Parameter | Meaning |
 |-----------|---------|

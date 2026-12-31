@@ -16,6 +16,7 @@ See [CALIBRATION.md](CALIBRATION.md) for its precise restrictions and migration.
 | `src/onnx_utils/opset.rs` | Raising the opset and converting the operators that changed |
 | `src/onnx_utils/calibrated.rs` | Static Conv eligibility, activation QDQ insertion, collision-free activation names and transactional candidate transform |
 | `src/onnx_utils/batch_norm.rs` | Merging BatchNormalization into per-channel Conv weights before calibration |
+| `src/onnx_utils/relu.rs` | Removing ReLU and ReLU6 nodes that the quantization after them replaces |
 | `src/onnx_utils/matrix_calibrated.rs` | Experimental MatMul/Gemm eligibility, fixed `[1,K]` input validation and calibration planning |
 | `src/onnx_utils/quantization_nodes.rs` | Internal protobuf builders and native INT4 wire packing |
 | `src/calibration/static_quantization.rs` | Public `quantize_static` orchestration and representative dataset validation |
@@ -55,7 +56,9 @@ rank-based/axis-0 behavior. See [the operator policy](OPERATOR_QUANTIZATION.md).
 ```text
 quantize_static(input_path, output_path, dataset, config)
   -> validate fixed single FP32 NCHW input and representative finite samples
-  -> calibration_plan: select supported Conv weights and their tensor edges
+  -> calibration_plan: select supported Conv weights
+  -> fold_batch_norm and remove_redundant_relus: simplify the graph around these Conv nodes
+  -> calibration_plan: updated weights and their tensor edges
   -> Quantizer::new(config): quantize weights from their own ranges
   -> ActivationEstimator::for_tensors: expose only selected activation edges
   -> real tract inference and tensor-name-keyed activation statistics
@@ -72,13 +75,17 @@ statistics to weights. Standalone `ActivationEstimator` also reports tensor name
 With per-channel weights, `src/onnx_utils/batch_norm.rs` first merges BatchNormalization
 into the selected Conv nodes. The Conv takes the BatchNormalization output name, so inference
 on the source file still yields the right statistics for every remaining tensor.
+`src/onnx_utils/relu.rs` does the same for a ReLU or ReLU6 whose output is quantized next: the
+node before it takes the ReLU output name. That tensor is only correct again once it is
+quantized from zero upward, so its name is passed to `save_calibrated` in `Activations::rectified`.
 Before saving, `fit_conv_biases` in `src/onnx_utils/calibrated.rs` raises weight scales that
 would overflow the INT32 bias of an integer Conv.
 
-Each selected Conv input receives scalar UINT8 QDQ (INT8 on request), shared by selected consumers
-of that edge. A selected upstream Conv output already has QDQ and is reused.
-Conv outputs are renamed internally and restored by DQ, preserving original
-public output names and downstream references. Q/DQ nodes are inserted in
+Each selected Conv input receives scalar UINT8 QDQ (INT8 on request). Other operators that read
+the same edge get the quantized value too, except excluded Conv nodes and AveragePool; model
+outputs keep the FP32 value. A selected upstream Conv output already has QDQ and is reused.
+Conv outputs and tensors that lost their ReLU are renamed internally and restored by DQ,
+preserving original public output names and downstream references. Q/DQ nodes are inserted in
 execution order. Generated activation names avoid existing graph names and
 planned weight-QDQ names. Activation zero-point initializers have UINT8 or INT8 dtype;
 scales have FP32 dtype, and ranges include zero.

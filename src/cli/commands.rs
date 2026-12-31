@@ -326,10 +326,11 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
     // the expected post-transform shape, not the pre-transform shape.
     let num_dq_nodes = quantized_model.count_nodes_by_op("DequantizeLinear");
     let num_q_nodes = quantized_model.count_nodes_by_op("QuantizeLinear");
-    let merged = merged_batch_norms(&original_model, &quantized_model);
+    let removed = RemovedNodes::count(&original_model, &quantized_model);
     let added = added_upgrade_nodes(&original_model, &quantized_model);
     let expected_quantized_nodes = if is_qdq {
-        (original_info.num_nodes + num_dq_nodes + num_q_nodes + added).saturating_sub(merged)
+        (original_info.num_nodes + num_dq_nodes + num_q_nodes + added)
+            .saturating_sub(removed.total())
     } else {
         original_info.num_nodes
     };
@@ -337,7 +338,7 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
         original_info
             .inputs
             .len()
-            .saturating_sub(quantized_weight_info.len() + BATCH_NORM_PARAMETERS * merged)
+            .saturating_sub(quantized_weight_info.len() + removed.inputs())
     } else {
         original_info.inputs.len()
     };
@@ -449,13 +450,38 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
     Ok(())
 }
 
-/// scale, B, mean and variance, which older models also list as graph inputs.
-const BATCH_NORM_PARAMETERS: usize = 4;
+/// Nodes that calibration made unnecessary.
+struct RemovedNodes {
+    batch_norms: usize,
+    relus: usize,
+    clips: usize,
+    /// These held the limits of the Clip nodes.
+    constants: usize,
+}
 
-/// BatchNormalization nodes that calibration merged into Conv.
-fn merged_batch_norms(original: &OnnxModel, quantized: &OnnxModel) -> usize {
-    let count = |m: &OnnxModel| m.count_nodes_by_op("BatchNormalization");
-    count(original).saturating_sub(count(quantized))
+impl RemovedNodes {
+    fn count(original: &OnnxModel, quantized: &OnnxModel) -> Self {
+        let removed = |op| {
+            let before = original.count_nodes_by_op(op);
+            before.saturating_sub(quantized.count_nodes_by_op(op))
+        };
+        Self {
+            batch_norms: removed("BatchNormalization"),
+            relus: removed("Relu"),
+            clips: removed("Clip"),
+            constants: removed("Constant"),
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.batch_norms + self.relus + self.clips + self.constants
+    }
+
+    /// Graph inputs that can disappear with them, because older models also list constants
+    /// there: scale, B, mean and variance, or both Clip limits.
+    fn inputs(&self) -> usize {
+        4 * self.batch_norms + 2 * self.clips
+    }
 }
 
 /// Nodes added to keep the old meaning of Softmax and Resize when the opset was raised.
@@ -632,14 +658,23 @@ pub fn validate(
     let is_qdq = !quantized_weight_info.is_empty();
     let num_dq_nodes = quantized_model.count_nodes_by_op("DequantizeLinear");
     let num_q_nodes = quantized_model.count_nodes_by_op("QuantizeLinear");
-    let merged = merged_batch_norms(&original_model, &quantized_model);
+    let removed = RemovedNodes::count(&original_model, &quantized_model);
 
     if is_qdq {
         let added = added_upgrade_nodes(&original_model, &quantized_model);
-        let expected_nodes =
-            (original_info.num_nodes + num_dq_nodes + num_q_nodes + added).saturating_sub(merged);
-        if merged > 0 {
-            phuman!("  {merged} BatchNormalization nodes merged into Conv");
+        let kept_nodes = (original_info.num_nodes + added).saturating_sub(removed.total());
+        let expected_nodes = kept_nodes + num_dq_nodes + num_q_nodes;
+        if removed.batch_norms > 0 {
+            phuman!(
+                "  {} BatchNormalization nodes merged into Conv",
+                removed.batch_norms
+            );
+        }
+        if removed.relus + removed.clips > 0 {
+            phuman!(
+                "  {} Relu or Clip nodes replaced by quantization",
+                removed.relus + removed.clips
+            );
         }
         if added > 0 {
             phuman!("  {added} nodes added to keep Softmax or Resize unchanged at the new opset");
@@ -648,7 +683,7 @@ pub fn validate(
             phuman!(
                 "✓ Node count: {} ({} original + {} Q/DQ nodes)",
                 quantized_info.num_nodes,
-                original_info.num_nodes + added - merged,
+                kept_nodes,
                 num_dq_nodes + num_q_nodes
             );
         } else {
@@ -656,7 +691,7 @@ pub fn validate(
                 "⚠  Node count: {} (expected {} = {} + {} Q/DQ nodes)",
                 quantized_info.num_nodes,
                 expected_nodes,
-                (original_info.num_nodes + added).saturating_sub(merged),
+                kept_nodes,
                 num_dq_nodes + num_q_nodes
             );
         }
@@ -676,7 +711,7 @@ pub fn validate(
         let expected_inputs = original_info
             .inputs
             .len()
-            .saturating_sub(quantized_weight_info.len() + BATCH_NORM_PARAMETERS * merged);
+            .saturating_sub(quantized_weight_info.len() + removed.inputs());
         if quantized_info.inputs.len() >= expected_inputs {
             phuman!(
                 "✓ Input count: {} (weight inputs removed for QDQ)",

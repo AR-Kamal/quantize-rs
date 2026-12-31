@@ -10,7 +10,11 @@ pub mod graph_builder;
 #[cfg(feature = "calibration")]
 mod matrix_calibrated;
 mod opset;
+#[cfg(feature = "calibration")]
+mod relu;
 mod selection;
+#[cfg(feature = "calibration")]
+pub(crate) use calibrated::Activations;
 pub use selection::SelectedWeight;
 // Internal QDQ node-construction helpers. Kept crate-private: they traffic in
 // raw prost `onnx_proto` types (NodeProto/TensorProto), which are `#[doc(hidden)]`

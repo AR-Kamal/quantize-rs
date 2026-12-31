@@ -81,6 +81,10 @@ See the [Python API reference](README_PYTHON.md) for installation and usage deta
 quantize-rs = "0.11"
 ```
 
+If Cargo stops with `kstring@2.0.5 requires rustc 1.96.0`, run
+`cargo update kstring --precise 2.0.2`. This affects projects on the 2021 edition with an
+older Rust version. On the 2024 edition, Cargo picks a compatible version itself.
+
 The `calibration` feature is enabled by default. Disable default features for a
 weight-only build. Optional features include `python`, `mmap`, and
 `safetensors-input`. Memory mapping avoids an intermediate file-read buffer;
@@ -199,7 +203,9 @@ was slower on every evaluated model. Rust callers choose with `QuantConfig::with
 Activations use scalar asymmetric UINT8
 parameters; `--activation-type int8` (Python: `activation_type="int8"`) restores the signed
 activations written by 0.10.0. With per-channel weights, BatchNormalization is
-[merged into Conv](CALIBRATION.md#batchnormalization). Missing data and unsupported layouts return errors.
+[merged into Conv](CALIBRATION.md#batchnormalization). A ReLU whose output is quantized next is
+[replaced by that quantization](CALIBRATION.md#relu-and-relu6) (after 0.11.1). Missing data and
+unsupported layouts return errors.
 
 **Calibration in 0.11 writes different models than 0.10** with the same command; the
 [changelog](CHANGELOG.md) lists how to keep each earlier setting. Since 0.10, calibration
@@ -277,18 +283,18 @@ were slower than their FP32 baselines on the measured machine.
 | MNIST CNN, calibrated Conv INT8 | 98.91% top-1 vs 98.90% FP32 on 10,000 test images | 18,172 vs 26,143 bytes | [CNN methodology and results](eval/CNN_EVALUATION.md) |
 | GPT-2, symmetric per-channel weight INT8 | 37.2634 perplexity vs 36.6704 FP32 on a fixed 32,768-token prefix | 56.68% smaller | [GPT-2 coverage and results](eval/GPT2_EVALUATION.md) |
 
-Calibrated vision models with the 0.11 defaults, on 2,625 Imagenette images and one x64 CPU
-with VNNI. All three ran faster than FP32 with one thread; MobileNetV2 lost about two points of
-accuracy:
+Calibrated vision models with the default settings, on 2,625 Imagenette images and one x64 CPU
+with VNNI. All three ran faster than FP32 with one thread and lost up to about one point of
+accuracy. The last column is this version; 0.11 is shown for comparison:
 
-| Model | FP32 top-1, latency | Calibrated top-1, latency |
-|-------|---------------------|---------------------------|
-| ResNet-18 | 75.31%, 32.4 ms | 75.24%, 13.5 ms |
-| MobileNetV2 | 78.21%, 9.7 ms | 76.00%, 8.4 ms |
-| SqueezeNet | 59.66%, 7.0 ms | 58.55%, 4.8 ms |
+| Model | FP32 top-1, latency | Calibrated with 0.11 | Calibrated, after 0.11.1 |
+|-------|---------------------|----------------------|--------------------------|
+| ResNet-18 | 75.31%, 30.0 ms | 75.24%, 12.6 ms | 75.16%, 11.0 ms |
+| MobileNetV2 | 78.21%, 8.7 ms | 76.00%, 7.6 ms | 77.37%, 4.6 ms |
+| SqueezeNet | 59.66%, 6.3 ms | 58.55%, 4.4 ms | 58.55%, 4.4 ms |
 
-Compare the two columns only; the test set makes absolute accuracy incomparable to published
-numbers. See the [vision evaluation](eval/VISION_EVALUATION.md) for methods and limits.
+Compare the columns only with each other; the test set makes absolute accuracy incomparable to
+published numbers. See the [vision evaluation](eval/VISION_EVALUATION.md) for methods and limits.
 
 The reports include dataset scope, model hashes, runtime settings, latency,
 process memory, and reproduction commands. They establish bounded regression
