@@ -14,8 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output was quantized once before the ReLU and once after it. Operators such as Add now also read
   the quantized value of an activation that they share with a selected Conv. On the tested x64 CPU
   with one thread, MobileNetV2 took 4.6 ms instead of 7.6 ms (FP32 8.7 ms) and ResNet-18 11.0 ms
-  instead of 12.6 ms (FP32 30.0 ms); SqueezeNet did not change. MobileNetV2 accuracy was 77.37%
-  instead of 76.00% (FP32 78.21%). There is no option for the old output. `validate` and
+  instead of 12.6 ms (FP32 30.0 ms); SqueezeNet did not change. With four threads, SqueezeNet took
+  up to 10% longer than before; it is the only one of
+  [18 models](eval/VISION_EVALUATION.md#speed-of-18-models) that became slower. MobileNetV2 accuracy
+  was 77.37% instead of 76.00% (FP32 78.21%). There is no option for the old output. `validate` and
   `benchmark` account for the removed nodes. See [ReLU and ReLU6](CALIBRATION.md#relu-and-relu6)
   and the [measurements](eval/VISION_EVALUATION.md#removing-relu).
 - **Behavioral change:** without a method, static Conv calibration now compares `minmax`,
@@ -45,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Static Conv calibration accepts models at opset 7 to 12 and saves them at opset 13. See
   [older opsets](CALIBRATION.md#older-opsets).
 - `OnnxModel::required_inputs` (Rust): the model inputs without a stored value.
+- `eval/speed_check.py` compares the speed of 18 vision models with an earlier version. A workflow
+  that is started by hand runs it on x64 and ARM.
 
 ### Fixed
 

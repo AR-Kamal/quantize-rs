@@ -7,8 +7,9 @@ calibrate the converted SqueezeNet graph; this now works. The results led to new
 [removing ReLU nodes](#removing-relu) recovered most of the MobileNetV2 loss, and calibration now
 [chooses the method itself](#choosing-the-method-automatically). That section also lists 16 more
 models, two of which do not survive calibration unless
-[some layers stay in FP32](#keeping-sensitive-layers-in-fp32). The results are bounded to one CPU
-and runtime and are not general accuracy or speed claims.
+[some layers stay in FP32](#keeping-sensitive-layers-in-fp32). The
+[speed of 18 models](#speed-of-18-models) shows which kinds of networks become faster. The results
+are bounded to one CPU and runtime and are not general accuracy or speed claims.
 
 ## Method comparison
 
@@ -125,9 +126,8 @@ Further tests, not part of the record:
   (mean 2.2) and 0.2 to 0.9 with the current version (mean 0.5).
 - **Removing the nodes is exact.** Putting every removed ReLU back gave bit-identical outputs
   without graph optimizations, on these models and on 14 other architectures.
-- **No other architecture became slower.** With one thread, 17 more models, mostly from torchvision
-  and with random weights, ran at least as fast as with 0.11.0, within 2%. ResNet-50 went from 2.6
-  to 3.2 times the FP32 speed.
+- **No other architecture became slower with one thread.** With four, SqueezeNet did. See
+  [the speed of 18 models](#speed-of-18-models).
 - **With four threads,** MobileNetV2 ran 2.2 times as fast as FP32, against 0.9 times with 0.11.0.
   These timings vary by about 10% between runs.
 - **`minmax` stays closer to FP32.** On MobileNetV2 (FP32 78.21%) it reached 74.78%
@@ -216,6 +216,48 @@ the calibration samples of MobileNetV3-Small, not by accuracy. The guide shows
 [how to exclude it](../CALIBRATION.md#if-the-output-error-is-high). These numbers are not part of
 the record.
 
+## Speed of 18 models
+
+[Full record](results/speed-x64-cpu.json): `eval/speed_check.py` compares the version after 0.11.1
+with 0.11.0. YOLOX-nano is a published object detector. The others come from torchvision and have
+random weights, which do not affect speed. All were calibrated with `percentile:99.99`. "2.0x"
+means twice as fast as FP32; below 1.0x, calibration made the model slower. The last column
+compares the time per image of the two versions.
+
+| Model | FP32, 1 thread | 1 thread: 0.11.0, **current** | 4 threads: 0.11.0, **current** | Time against 0.11.0, 1 and 4 threads |
+|-------|------|------|------|------|
+| ResNet-50 | 74.4 ms | 2.3x, **3.1x** | 2.4x, **3.4x** | -23%, -33% |
+| ResNet-18 | 31.2 ms | 2.4x, **2.8x** | 2.3x, **2.6x** | -13%, -15% |
+| Inception v3 | 101.9 ms | 2.6x, **2.7x** | 2.3x, **2.7x** | -2%, -9% |
+| DenseNet-121 | 63.2 ms | 2.1x, **2.2x** | 1.6x, **1.8x** | -1%, -9% |
+| GoogLeNet | 26.5 ms | 2.1x, **2.1x** | 1.8x, **1.9x** | -4%, -8% |
+| MobileNetV2 with ReLU6 | 7.5 ms | 1.2x, **1.9x** | 1.0x, **1.9x** | -40%, -49% |
+| SqueezeNet 1.0 | 15.0 ms | 1.8x, **1.9x** | 1.7x, **1.6x** | -9%, +10% |
+| MobileNetV2 with ReLU | 6.3 ms | 1.0x, **1.6x** | 0.8x, **1.7x** | -38%, -50% |
+| AlexNet | 19.9 ms | 1.4x, **1.4x** | 1.4x, **1.3x** | -6%, +2% |
+| MNASNet 1.0 | 7.0 ms | 1.0x, **1.4x** | 0.8x, **1.4x** | -25%, -39% |
+| ShuffleNetV2 1.0x | 5.0 ms | 1.2x, **1.2x** | 1.2x, **1.3x** | -1%, -8% |
+| MobileNetV3-Large | 7.7 ms | 1.0x, **1.2x** | 1.0x, **1.2x** | -13%, -17% |
+| DeepLabV3, MobileNetV3 | 20.6 ms | 1.0x, **1.1x** | 1.0x, **1.2x** | -7%, -16% |
+| LR-ASPP, MobileNetV3 | 14.0 ms | 1.0x, **1.1x** | 1.0x, **1.2x** | -8%, -15% |
+| RegNetY-400MF | 13.2 ms | 0.9x, **1.0x** | 0.9x, **1.1x** | -14%, -20% |
+| EfficientNet-B0 | 16.9 ms | 0.9x, **1.0x** | 0.9x, **1.0x** | -8%, -5% |
+| ConvNeXt-Tiny | 107.3 ms | 1.0x, **1.0x** | 1.0x, **1.0x** | -1%, -3% |
+| YOLOX-nano | 22.9 ms | 1.0x, **1.0x** | 0.9x, **0.9x** | -1%, 0% |
+
+- **The gain depends on the operators.** Networks of Conv and ReLU ran 1.2 to 3.4 times as fast as
+  FP32. The other seven reached only 0.9 to 1.2 times, because SiLU, HardSwish, GELU,
+  squeeze-and-excitation blocks and the matrix multiplications of ConvNeXt stay in floating point.
+- **SqueezeNet became up to 10% slower with four threads.** Five measurements gave 1, 6, 6, 10 and
+  10%. With 0.11.0, all three MaxPool nodes ran on integers. Now the first one does not, because
+  the tensors before and after it have slightly different ranges, and the conversions to floating
+  point and back take time. ONNX Runtime also runs Concat on integers now, with a single thread.
+- **Differences of a few percent are noise.** In an earlier run, YOLOX-nano took 9% longer than
+  with 0.11.0. The script measures a model again if it looks more than 5% slower, and fails if one
+  stays more than 10% slower.
+- **ARM has not been measured.** The workflow `.github/workflows/speed.yml` makes the same
+  comparison on x64 and ARM servers. It has to be started by hand and has not run yet.
+
 ## Findings
 
 - **`minmax` is unsafe for MobileNetV2.** `percentile:99.99` recovers most of the loss,
@@ -281,6 +323,12 @@ python eval/vision_evaluation.py --binary target/release/quantize-rs --baseline 
 python eval/vision_evaluation.py --binary target/release/quantize-rs --baseline path/to/quantize-rs-0.11.0 \
   --skip-folded --methods default+baseline default minmax percentile:99.999 percentile:99.99 \
   --first-image 1300 --images 2625
+
+# Speed of 18 models
+python -m pip install torch torchvision
+cargo install quantize-rs --version 0.11.0 --locked --root target/baseline
+python eval/speed_check.py --download --binary target/release/quantize-rs \
+  --baseline target/baseline/bin/quantize-rs
 ```
 
 `default` in the records means `percentile:99.99`, except in the last one, where the method was

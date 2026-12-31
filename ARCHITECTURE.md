@@ -183,6 +183,12 @@ operators explicitly. The Conv entry point still selects Conv only. See
 - `eval/cnn_evaluation.py` compares all three variants on labeled image data.
   The MNIST preset uses 1,000 training examples and all 10,000 held-out test images.
   See [the evaluation report](eval/CNN_EVALUATION.md) for results and limitations.
+- `eval/vision_evaluation.py` measures accuracy and latency of three pretrained networks on
+  labeled images. See [the vision report](eval/VISION_EVALUATION.md).
+- `eval/speed_check.py` compares the speed of 18 calibrated networks with an earlier version and
+  fails if one is more than 10% slower. Run it before a release, or start
+  `.github/workflows/speed.yml`, which does the same on x64 and ARM. `test_speed_check.py` covers
+  its decisions.
 - `eval/benchmark_gpt2.py` delegates to `gpt2_evaluation.py` for a pinned WikiText-2
   INT8 evaluation. `weight_coverage.py` audits candidates and verifies them against
   actual Rust QDQ output, including unchanged initializers. Separate processes

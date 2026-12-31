@@ -1,0 +1,54 @@
+name: Speed check
+
+# Started by hand before a release. Compares the speed of 18 calibrated models with a published
+# version, on x64 and on ARM. See eval/speed_check.py.
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Published version to compare with
+        required: true
+        default: "0.11.1"
+
+env:
+  CARGO_TERM_COLOR: always
+  # Link time optimization takes long and does not matter here: ONNX Runtime runs the models.
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+jobs:
+  speed:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build this version
+        run: cargo build --locked --release --bin quantize-rs
+      - name: Build the baseline
+        env:
+          BASELINE: ${{ inputs.baseline }}
+        run: cargo install quantize-rs --version "$BASELINE" --locked --root target/baseline
+      - name: Install ONNX Runtime and PyTorch
+        run: |
+          python -m pip install --upgrade pip onnx onnxruntime numpy psutil pillow
+          python -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cpu
+      - name: Compare the speed
+        run: >
+          python eval/speed_check.py --download --binary target/release/quantize-rs
+          --baseline target/baseline/bin/quantize-rs --output speed-${{ matrix.os }}.json
+      - name: Upload the measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: speed-${{ matrix.os }}
+          path: speed-${{ matrix.os }}.json
+          if-no-files-found: ignore

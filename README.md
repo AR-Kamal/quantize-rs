@@ -306,6 +306,10 @@ accuracy. The last column is this version; 0.11 is shown for comparison:
 Compare the columns only with each other; the test set makes absolute accuracy incomparable to
 published numbers. See the [vision evaluation](eval/VISION_EVALUATION.md) for methods and limits.
 
+Other networks gain more or less. Of [18 calibrated models](eval/VISION_EVALUATION.md#speed-of-18-models),
+those made of Conv and ReLU ran 1.2 to 3.4 times as fast as FP32. EfficientNet-B0, ConvNeXt and
+YOLOX-nano did not become faster.
+
 The reports include dataset scope, model hashes, runtime settings, latency,
 process memory, and reproduction commands. They establish bounded regression
 results rather than general production accuracy or acceleration claims.
