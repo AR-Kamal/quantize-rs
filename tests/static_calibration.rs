@@ -601,6 +601,136 @@ fn test_readers_of_a_quantized_input() {
     assert_eq!(conv.input[0], mul.input[0]);
 }
 
+/// A MaxPool that only keeps the first of four values, so its own range is usually smaller.
+fn first_value(input: &str, output: &str) -> pb::NodeProto {
+    let attribute = |name: &str, size: i64| pb::AttributeProto {
+        name: name.into(),
+        r#type: pb::attribute_proto::AttributeType::Ints as i32,
+        ints: vec![size, size],
+        ..Default::default()
+    };
+    pb::NodeProto {
+        attribute: vec![attribute("kernel_shape", 1), attribute("strides", 2)],
+        ..node("MaxPool", &[input], output)
+    }
+}
+
+#[test]
+fn test_max_pool_passes_on_the_range_of_its_input() {
+    let conv = |input: &str, output: &str| node("Conv", &[input, "weight"], output);
+    let relu = |input: &str, output: &str| node("Relu", &[input], output);
+    let double = node("Add", &["X", "X"], "a");
+    // Nodes before the Conv that computes Y, and the lowest and highest value of its input.
+    let cases = [
+        (
+            "after a Conv",
+            vec![conv("X", "c"), first_value("c", "p")],
+            (-4.0, 3.0),
+        ),
+        (
+            "after a ReLU that is removed",
+            vec![conv("X", "c"), relu("c", "r"), first_value("r", "p")],
+            (0.0, 3.0),
+        ),
+        (
+            "after a tensor that another Conv reads",
+            vec![double.clone(), conv("a", "Z"), first_value("a", "p")],
+            (-8.0, 6.0),
+        ),
+        (
+            "after another MaxPool",
+            vec![conv("X", "c"), first_value("c", "q"), first_value("q", "p")],
+            (-4.0, 3.0),
+        ),
+        (
+            "after a tensor that is not quantized",
+            vec![double, first_value("a", "p")],
+            (0.0, 2.0),
+        ),
+        // The range has to replace the ReLU, so it must start at zero.
+        (
+            "before a ReLU that is removed",
+            vec![conv("X", "c"), first_value("c", "m"), relu("m", "p")],
+            (0.0, 1.0),
+        ),
+    ];
+    for (place, mut nodes, (lowest, highest)) in cases {
+        nodes.push(conv("p", "Y"));
+        let mut outputs = vec![value("Y", &[1, 1, 1, 1])];
+        if nodes.iter().any(|n| n.output[0] == "Z") {
+            outputs.push(value("Z", &[1, 1, 2, 2]));
+        }
+        let m = graph_model(nodes, &[("weight", [1, 1], &[1.0])], outputs);
+        for (kind, offset) in [(ActivationType::UInt8, 0.0), (ActivationType::Int8, -128.0)] {
+            let g = calibrated(&m, [1.0, -2.0, 3.0, -4.0], kind, &[]);
+            assert!(g.node.iter().all(|n| n.op_type != "Relu"), "{place}");
+            let last = producer(&g, quantization(&g, "Y").0);
+            let (pooled, scale, zero_point) = quantization(&g, &last.input[0]);
+            assert_eq!(producer(&g, pooled).op_type, "MaxPool", "{place}");
+            let expected: f32 = (highest - lowest) / 255.0;
+            assert!((scale / expected - 1.0).abs() < 1e-6, "{place}: {scale}");
+            let zero = (-lowest / expected).round() + offset;
+            assert_eq!(zero_point, zero as i32 as u8, "{place}");
+        }
+    }
+}
+
+#[test]
+fn test_a_relu6_after_max_pool_keeps_its_limit() {
+    let mut m = graph_model(
+        vec![
+            node("Conv", &["X", "weight"], "c"),
+            node("Relu", &["c"], "r"),
+            first_value("r", "m"),
+            node("Clip", &["m", "zero", "six"], "p"),
+            node("Conv", &["p", "weight"], "Y"),
+        ],
+        &[("weight", [1, 1], &[1.0])],
+        vec![value("Y", &[1, 1, 1, 1])],
+    );
+    for (name, number) in [("zero", 0.0), ("six", 6.0)] {
+        m.graph.as_mut().unwrap().initializer.push(pb::TensorProto {
+            name: name.into(),
+            data_type: DataType::Float as i32,
+            float_data: vec![number],
+            ..Default::default()
+        });
+    }
+    let g = calibrated(&m, [8.0, 9.0, 10.0, 1.0], ActivationType::UInt8, &[]);
+    assert!(g.node.iter().all(|n| n.op_type != "Clip"));
+    let scale = |name| quantization(&g, name).1 * 255.0;
+    assert!((scale("r") - 10.0).abs() < 1e-5 && (scale("p") - 6.0).abs() < 1e-5);
+}
+
+#[test]
+fn test_the_bias_after_max_pool_fits_the_range_of_the_pool() {
+    let mut m = graph_model(
+        vec![
+            node("Conv", &["X", "weight"], "c"),
+            first_value("c", "p"),
+            node("Conv", &["p", "tiny", "bias"], "Y"),
+        ],
+        &[("weight", [1, 1], &[1.0]), ("tiny", [1, 1], &[1e-9])],
+        vec![value("Y", &[1, 1, 1, 1])],
+    );
+    let bias = pb::TensorProto {
+        name: "bias".into(),
+        dims: vec![1],
+        data_type: DataType::Float as i32,
+        float_data: vec![1.0],
+        ..Default::default()
+    };
+    m.graph.as_mut().unwrap().initializer.push(bias);
+    let g = calibrated(&m, [1.0, 2.0, 3.0, 4.0], ActivationType::UInt8, &[]);
+    let conv = producer(&g, quantization(&g, "Y").0);
+    let input_scale = f64::from(quantization(&g, &conv.input[0]).1);
+    let mut tensors = g.initializer.iter();
+    let weight_scale = tensors.find(|t| t.name == "tiny_scale").unwrap();
+    // ONNX Runtime stores the bias as INT32. 2^30 is the largest number of steps in use.
+    let steps = 1.0 / (input_scale * f64::from(weight_scale.float_data[0]));
+    assert!((steps / f64::from(1 << 30) - 1.0).abs() < 1e-5, "{steps}");
+}
+
 #[test]
 fn test_a_relu_that_was_always_zero_still_cuts_off_negative_values() {
     let m = graph_model(

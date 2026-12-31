@@ -4,9 +4,10 @@ Static Conv calibration measured on three pretrained ImageNet CNNs. It works wel
 ResNet-18 and loses a lot of accuracy on MobileNetV2 with `minmax`. v0.10.0 could not
 calibrate the converted SqueezeNet graph; this now works. The results led to new defaults: the
 `percentile:99.99` method, UINT8 activations and merging BatchNormalization. Later,
-[removing ReLU nodes](#removing-relu) recovered most of the MobileNetV2 loss, and calibration now
-[chooses the method itself](#choosing-the-method-automatically). That section also lists 16 more
-models, two of which do not survive calibration unless
+[removing ReLU nodes](#removing-relu) recovered most of the MobileNetV2 loss,
+[one range for MaxPool](#one-range-for-maxpool) made networks such as SqueezeNet faster, and
+calibration now [chooses the method itself](#choosing-the-method-automatically). That section also
+lists 16 more models, two of which do not survive calibration unless
 [some layers stay in FP32](#keeping-sensitive-layers-in-fp32). The
 [speed of 18 models](#speed-of-18-models) shows which kinds of networks become faster. The results
 are bounded to one CPU and runtime and are not general accuracy or speed claims.
@@ -105,12 +106,12 @@ their intervals. The default was changed for the speed.
 ## Removing ReLU
 
 [Full record](results/vision-relu-cpu.json): all three models as converted, on the same 2,625
-images, calibrated with `percentile:99.99` by 0.11.0 and by the version after 0.11.1. The newer
-one [replaces ReLU nodes by quantization](../CALIBRATION.md#relu-and-relu6) and lets operators
+images, calibrated with `percentile:99.99` by 0.11.0 and by a version with only this change: it
+[replaces ReLU nodes by quantization](../CALIBRATION.md#relu-and-relu6) and lets operators
 such as Add read the quantized value of a shared activation. Calibration is the same in 0.11.0
 and 0.11.1.
 
-| Model | FP32 | 0.11.0 | Current | Current minus 0.11.0, top-1 points |
+| Model | FP32 | 0.11.0 | With this change | Change, top-1 points |
 |-------|------|------|------|------|
 | ResNet-18 | 75.31%, 30.0 ms | 75.24%, 12.6 ms | 75.16%, **11.0 ms** | -0.08 [-0.37, +0.22] |
 | MobileNetV2 | 78.21%, 8.7 ms | 76.00%, 7.6 ms | **77.37%, 4.6 ms** | +1.37 [+0.45, +2.29] |
@@ -123,16 +124,55 @@ Further tests, not part of the record:
 
 - **The MobileNetV2 result varies with tiny changes.** Six copies of each model with every
   activation range moved randomly by up to 0.5% lost 1.5 to 2.8 points against FP32 with 0.11.0
-  (mean 2.2) and 0.2 to 0.9 with the current version (mean 0.5).
+  (mean 2.2) and 0.2 to 0.9 with this change (mean 0.5).
 - **Removing the nodes is exact.** Putting every removed ReLU back gave bit-identical outputs
   without graph optimizations, on these models and on 14 other architectures.
-- **No other architecture became slower with one thread.** With four, SqueezeNet did. See
-  [the speed of 18 models](#speed-of-18-models).
+- **SqueezeNet became up to 10% slower with four threads,** because its first MaxPool no longer ran
+  on integers. [One range for MaxPool](#one-range-for-maxpool) corrects that.
 - **With four threads,** MobileNetV2 ran 2.2 times as fast as FP32, against 0.9 times with 0.11.0.
   These timings vary by about 10% between runs.
 - **`minmax` stays closer to FP32.** On MobileNetV2 (FP32 78.21%) it reached 74.78%
   instead of 67.16%. On SqueezeNet it now matches FP32 (59.66%); with 0.11.0 it was 1.22 points
   above it.
+
+## One range for MaxPool
+
+If the input and the output of a MaxPool are both quantized, they now share
+[the range of the input](../CALIBRATION.md#maxpool). This changes 7 of the 19 models in the next
+section. The other 12 calibrated files are identical: 11 models have no such MaxPool, and in
+ResNet-50 (V2) both ranges were already equal. The comparison uses the same 2,625 images and the
+automatic method:
+
+| Model | Output error before | Output error now | Now minus before, top-1 points |
+|-------|------|------|------|
+| GoogLeNet | 7.6% | 7.3% | +0.11 [-0.38, +0.60] |
+| ResNet-18 | 5.6% | 5.2% | -0.19 [-0.58, +0.20] |
+| ResNet-18 (torchvision) | 5.0% | 4.7% | -0.23 [-0.65, +0.19] |
+| ResNet-50 (V1) | 5.4% | 5.0% | +0.11 [-0.17, +0.40] |
+| ShuffleNetV2 1.0x | 13.8% | 13.1% | 0.00 [-0.53, +0.53] |
+| SqueezeNet 1.0 | 7.2% | 6.4% | -0.04 [-0.54, +0.47] |
+| SqueezeNet 1.1 | 2.1% | 2.0% | -0.13 [-0.64, +0.38] |
+
+The output error fell for every model, by 4 to 11% of its value, because the output of the MaxPool
+is not rounded a second time. Accuracy did not change measurably: -0.05 points on average, with a
+95% interval of -0.15 to +0.05.
+
+The purpose of the change is speed. With two slightly different ranges, ONNX Runtime ran these
+MaxPool nodes in floating point and converted the values before and after them. Seven of the
+[18 models below](#speed-of-18-models) have such nodes. Time per image, compared with the version
+just before this change:
+
+| Model | 1 thread | 4 threads |
+|-------|------|------|
+| GoogLeNet | -21% | -26% |
+| SqueezeNet 1.0 | -18% | -25% |
+| ShuffleNetV2 1.0x | -10% | -10% |
+| ResNet-18 | -7% | -14% |
+| ResNet-50 | -6% | -6% |
+| Inception v3 | -3% | -5% |
+| AlexNet | -2% | -4% |
+
+Neither table is part of a record.
 
 ## Choosing the method automatically
 
@@ -143,9 +183,9 @@ uses the one with the smallest output error. The column "Automatic" is that resu
 
 | Model | FP32 | 0.11.0 | `minmax` | `percentile:99.999` | `percentile:99.99` | Automatic | Automatic minus FP32, top-1 points |
 |-------|------|------|------|------|------|------|------|
-| ResNet-18 | 75.31%, 32.9 ms | 75.24%, 13.7 ms | 75.43% | 75.50% | 75.16% | **75.50%, 12.4 ms** (`percentile:99.999`) | +0.19 [-0.31, +0.69] |
-| MobileNetV2 | 78.21%, 9.6 ms | 76.00%, 8.8 ms | 74.78% | 76.91% | 77.37% | **77.37%, 5.3 ms** (`percentile:99.99`) | -0.84 [-1.70, +0.02] |
-| SqueezeNet | 59.66%, 7.1 ms | 58.55%, 4.8 ms | 59.66% | 59.16% | 58.55% | **59.16%, 4.6 ms** (`percentile:99.999`) | -0.50 [-1.07, +0.08] |
+| ResNet-18 | 75.31%, 30.5 ms | 75.24%, 12.7 ms | 75.43% | 75.31% | 75.24% | **75.31%, 10.6 ms** (`percentile:99.999`) | 0.00 [-0.52, +0.52] |
+| MobileNetV2 | 78.21%, 8.7 ms | 76.00%, 7.7 ms | 74.78% | 76.91% | 77.37% | **77.37%, 4.7 ms** (`percentile:99.99`) | -0.84 [-1.70, +0.02] |
+| SqueezeNet | 59.66%, 6.3 ms | 58.55%, 4.4 ms | 59.66% | 59.09% | 58.78% | **59.09%, 3.4 ms** (`percentile:99.999`) | -0.57 [-1.07, -0.07] |
 
 Sixteen pretrained torchvision models were measured on the same images, but are not part of the
 record. V1 and V2 are two sets of trained weights for the same architecture. "Change" is
@@ -154,17 +194,17 @@ error is the one that calibration reports.
 
 | Model | FP32 | `percentile:99.99` | Automatic | Method chosen | Output error |
 |-------|------|------|------|------|------|
-| SqueezeNet 1.1 | 64.69% | -0.57 | +0.27 [-0.33, +0.87] | `minmax` | 2% |
-| ResNet-18 | 78.59% | -0.34 | +0.08 [-0.33, +0.49] | `percentile:99.999` | 5% |
-| ResNet-50 (V1) | 85.49% | +0.04 | +0.19 [-0.20, +0.58] | `percentile:99.999` | 5% |
+| SqueezeNet 1.1 | 64.69% | -0.29 | +0.13 [-0.47, +0.74] | `percentile:99.999` | 2% |
+| ResNet-18 | 78.59% | -0.50 | -0.15 [-0.53, +0.23] | `percentile:99.999` | 5% |
+| ResNet-50 (V1) | 85.49% | -0.04 | +0.30 [-0.08, +0.69] | `percentile:99.999` | 5% |
 | RegNetY-400MF (V1) | 81.56% | -0.27 | +0.00 [-0.52, +0.52] | `percentile:99.999` | 7% |
-| GoogLeNet | 76.23% | -0.08 | +0.04 [-0.54, +0.61] | `minmax` | 7% |
+| GoogLeNet | 76.23% | +0.04 | +0.15 [-0.36, +0.67] | `percentile:99.999` | 7% |
 | DenseNet-121 | 79.81% | -0.69 | -0.69 [-1.34, -0.04] | `percentile:99.99` | 11% |
 | ResNet-50 (V2) | 86.67% | -0.53 | -0.23 [-0.66, +0.21] | `percentile:99.999` | 12% |
 | MNASNet 1.0 | 83.01% | +0.00 | +0.00 [-0.75, +0.75] | `percentile:99.99` | 12% |
 | MobileNetV2 (V1) | 79.58% | -0.91 | -0.91 [-1.55, -0.28] | `percentile:99.99` | 12% |
 | MobileNetV2 (V2) | 75.81% | -0.61 | -0.61 [-1.22, -0.00] | `percentile:99.999` | 13% |
-| ShuffleNetV2 1.0x | 79.31% | -1.79 | -1.10 [-1.82, -0.39] | `percentile:99.999` | 14% |
+| ShuffleNetV2 1.0x | 79.31% | -1.83 | -1.10 [-1.79, -0.42] | `percentile:99.999` | 13% |
 | RegNetY-400MF (V2) | 81.49% | +0.30 | +0.50 [-0.10, +1.09] | `percentile:99.999` | 15% |
 | MobileNetV3-Large (V1) | 87.96% | -1.45 | -1.45 [-2.40, -0.50] | `percentile:99.99` | 20% |
 | MobileNetV3-Large (V2) | 80.99% | -4.46 | -4.46 [-5.51, -3.41] | `percentile:99.99` | 46% |
@@ -174,25 +214,24 @@ error is the one that calibration reports.
 - **The output error shows which models work.** Of all 19 models, 16 had an output error of up to
   20% and lost at most 1.5 points. The others lost 4.5 points (46%), 66 points (79%) and 26 points
   (82%). Counting every method and the variants below, 50 of the 51 cases under 30% lost less than
-  2 points, and all 10 cases above it lost more than 3. The exception lost 4.4 points at 24%.
+  2 points, and all 10 cases above it lost more than 3. The exception lost 4.4 points at 25%.
 - **No method was always best**, but one of the three was for every model that works. Clipping
   more (`percentile:99.95` or `percentile:99.9`, tested on images 500 to 1,299) only reduced the
   damage on EfficientNet-B0 and MobileNetV3-Small, which stayed unusable.
-- **The choice holds for new images.** On the 2,625 images, the method chosen from 32
-  calibration samples had 0.1% more output error than the best of the three on average, and at
-  most 1.6% more. Always using one method had 29% (`minmax`), 7% (`percentile:99.999`) or 19%
-  (`percentile:99.99`) more.
-- **The average gain in accuracy is small.** Over all 19 models it was 0.21 points
-  better than the fixed `percentile:99.99` of 0.11 (95% interval 0.09 to 0.33), never worse and at
-  most 0.8 points better. On the 17 models that work, always using `percentile:99.999` would have
+- **The choice holds for new images.** For all 19 models, the method chosen from 32 calibration
+  samples also had the smallest output error of the three on the 2,625 images. Always using one
+  method had 32% (`minmax`), 7% (`percentile:99.999`) or 21% (`percentile:99.99`) more on average.
+- **The average gain in accuracy is small.** Over all 19 models it was 0.16 points
+  better than the fixed `percentile:99.99` of 0.11 (95% interval 0.07 to 0.25), never worse and at
+  most 0.7 points better. On the 17 models that work, always using `percentile:99.999` would have
   been just as good. On the other two it lost 7 and 10 points more.
 - **tract predicts ONNX Runtime well.** Calibration measures the output error with tract. On
   the 19 models, its errors were typically within 2% of those measured with ONNX Runtime, and at
-  most 8% away. Both choose the same method for 18 models; for MobileNetV2 (V2), two methods are
-  tied.
-- **`minmax` can be faster.** SqueezeNet took 3.5 ms with `minmax` and 4.6 ms with the chosen
-  method, ResNet-18 11.3 ms and 12.4 ms. With `minmax`, a MaxPool has the same range before and
-  after it, and ONNX Runtime then runs it on integers. The automatic choice ignores speed.
+  most 10% away. Both choose the same method for 17 models; for SqueezeNet 1.1 and MobileNetV2
+  (V2), two methods are almost tied.
+- **The method does not affect speed.** The latencies of the three methods differ by at most 0.2 ms
+  per model. Before [MaxPool got one range](#one-range-for-maxpool), `minmax` was faster on
+  SqueezeNet and ResNet-18.
 - **Ties matter for MobileNetV2.** Its scores are quantized, and in about 3% of the images several
   classes share the top score. The record then counts an arbitrary one. Counting them in equal
   parts changes the three methods by at most 0.2 points (automatic: -0.85 instead of -0.84).
@@ -226,35 +265,32 @@ compares the time per image of the two versions.
 
 | Model | FP32, 1 thread | 1 thread: 0.11.0, **current** | 4 threads: 0.11.0, **current** | Time against 0.11.0, 1 and 4 threads |
 |-------|------|------|------|------|
-| ResNet-50 | 74.4 ms | 2.3x, **3.1x** | 2.4x, **3.4x** | -23%, -33% |
-| ResNet-18 | 31.2 ms | 2.4x, **2.8x** | 2.3x, **2.6x** | -13%, -15% |
-| Inception v3 | 101.9 ms | 2.6x, **2.7x** | 2.3x, **2.7x** | -2%, -9% |
-| DenseNet-121 | 63.2 ms | 2.1x, **2.2x** | 1.6x, **1.8x** | -1%, -9% |
-| GoogLeNet | 26.5 ms | 2.1x, **2.1x** | 1.8x, **1.9x** | -4%, -8% |
-| MobileNetV2 with ReLU6 | 7.5 ms | 1.2x, **1.9x** | 1.0x, **1.9x** | -40%, -49% |
-| SqueezeNet 1.0 | 15.0 ms | 1.8x, **1.9x** | 1.7x, **1.6x** | -9%, +10% |
-| MobileNetV2 with ReLU | 6.3 ms | 1.0x, **1.6x** | 0.8x, **1.7x** | -38%, -50% |
-| AlexNet | 19.9 ms | 1.4x, **1.4x** | 1.4x, **1.3x** | -6%, +2% |
-| MNASNet 1.0 | 7.0 ms | 1.0x, **1.4x** | 0.8x, **1.4x** | -25%, -39% |
-| ShuffleNetV2 1.0x | 5.0 ms | 1.2x, **1.2x** | 1.2x, **1.3x** | -1%, -8% |
-| MobileNetV3-Large | 7.7 ms | 1.0x, **1.2x** | 1.0x, **1.2x** | -13%, -17% |
-| DeepLabV3, MobileNetV3 | 20.6 ms | 1.0x, **1.1x** | 1.0x, **1.2x** | -7%, -16% |
-| LR-ASPP, MobileNetV3 | 14.0 ms | 1.0x, **1.1x** | 1.0x, **1.2x** | -8%, -15% |
-| RegNetY-400MF | 13.2 ms | 0.9x, **1.0x** | 0.9x, **1.1x** | -14%, -20% |
-| EfficientNet-B0 | 16.9 ms | 0.9x, **1.0x** | 0.9x, **1.0x** | -8%, -5% |
-| ConvNeXt-Tiny | 107.3 ms | 1.0x, **1.0x** | 1.0x, **1.0x** | -1%, -3% |
-| YOLOX-nano | 22.9 ms | 1.0x, **1.0x** | 0.9x, **0.9x** | -1%, 0% |
+| ResNet-50 | 68.7 ms | 2.4x, **3.1x** | 1.9x, **2.6x** | -21%, -28% |
+| ResNet-18 | 29.3 ms | 2.5x, **3.0x** | 2.5x, **3.5x** | -18%, -24% |
+| Inception v3 | 95.7 ms | 2.5x, **2.9x** | 2.4x, **2.9x** | -11%, -19% |
+| GoogLeNet | 25.2 ms | 2.1x, **2.8x** | 2.0x, **3.0x** | -24%, -32% |
+| SqueezeNet 1.0 | 14.8 ms | 1.8x, **2.3x** | 1.6x, **2.1x** | -24%, -26% |
+| DenseNet-121 | 60.3 ms | 2.1x, **2.3x** | 1.7x, **1.9x** | -8%, -12% |
+| MobileNetV2 with ReLU6 | 7.4 ms | 1.2x, **1.9x** | 0.9x, **1.9x** | -38%, -54% |
+| MobileNetV2 with ReLU | 6.2 ms | 1.0x, **1.7x** | 0.8x, **1.6x** | -37%, -51% |
+| AlexNet | 23.7 ms | 1.6x, **1.7x** | 1.4x, **1.4x** | -3%, -2% |
+| MNASNet 1.0 | 6.6 ms | 1.0x, **1.4x** | 0.9x, **1.4x** | -30%, -38% |
+| ShuffleNetV2 1.0x | 4.5 ms | 1.2x, **1.4x** | 1.3x, **1.5x** | -12%, -16% |
+| MobileNetV3-Large | 8.0 ms | 1.1x, **1.3x** | 1.1x, **1.4x** | -22%, -18% |
+| EfficientNet-B0 | 16.2 ms | 1.1x, **1.1x** | 1.0x, **0.9x** | -2%, +4% |
+| LR-ASPP, MobileNetV3 | 13.0 ms | 1.0x, **1.1x** | 1.1x, **1.2x** | -10%, -8% |
+| DeepLabV3, MobileNetV3 | 19.8 ms | 1.0x, **1.0x** | 1.0x, **1.2x** | -7%, -8% |
+| ConvNeXt-Tiny | 108.4 ms | 1.0x, **1.0x** | 1.1x, **1.0x** | -1%, 0% |
+| RegNetY-400MF | 12.4 ms | 0.9x, **1.0x** | 0.9x, **1.1x** | -11%, -15% |
+| YOLOX-nano | 27.9 ms | 1.0x, **1.0x** | 0.9x, **0.9x** | +3%, +1% |
 
-- **The gain depends on the operators.** Networks of Conv and ReLU ran 1.2 to 3.4 times as fast as
-  FP32. The other seven reached only 0.9 to 1.2 times, because SiLU, HardSwish, GELU,
+- **The gain depends on the operators.** Networks of Conv and ReLU ran 1.4 to 3.5 times as fast as
+  FP32. The other seven reached only 0.9 to 1.4 times, because SiLU, HardSwish, GELU,
   squeeze-and-excitation blocks and the matrix multiplications of ConvNeXt stay in floating point.
-- **SqueezeNet became up to 10% slower with four threads.** Five measurements gave 1, 6, 6, 10 and
-  10%. With 0.11.0, all three MaxPool nodes ran on integers. Now the first one does not, because
-  the tensors before and after it have slightly different ranges, and the conversions to floating
-  point and back take time. ONNX Runtime also runs Concat on integers now, with a single thread.
-- **Differences of a few percent are noise.** In an earlier run, YOLOX-nano took 9% longer than
-  with 0.11.0. The script measures a model again if it looks more than 5% slower, and fails if one
-  stays more than 10% slower.
+- **No model became slower.** Differences of a few percent are noise: EfficientNet-B0 took 4% longer
+  with four threads here and 5% less time in an earlier run, and YOLOX-nano once took 9% longer. The
+  script measures a model again if it looks more than 5% slower, and fails if one stays more than
+  10% slower.
 - **ARM has not been measured.** The workflow `.github/workflows/speed.yml` makes the same
   comparison on x64 and ARM servers. It has to be started by hand and has not run yet.
 

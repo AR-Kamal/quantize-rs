@@ -63,6 +63,7 @@ quantize_static(input_path, output_path, dataset, config)
   -> calibration_plan: select supported Conv weights
   -> fold_batch_norm and remove_redundant_relus: simplify the graph around these Conv nodes
   -> calibration_plan: updated weights and their tensor edges
+  -> pooled_tensors: MaxPool outputs that take over the range of the MaxPool input
   -> Quantizer::new(config): quantize weights from their own ranges
   -> ActivationEstimator::for_tensors: expose only selected activation edges
   -> real tract inference and tensor-name-keyed activation statistics
@@ -89,8 +90,11 @@ on the source file still yields the right statistics for every remaining tensor.
 `src/onnx_utils/relu.rs` does the same for a ReLU or ReLU6 whose output is quantized next: the
 node before it takes the ReLU output name. That tensor is only correct again once it is
 quantized from zero upward, so its name is passed to `save_calibrated` in `Activations::rectified`.
-Before saving, `fit_conv_biases` in `src/onnx_utils/calibrated.rs` raises weight scales that
-would overflow the INT32 bias of an integer Conv.
+
+In `src/onnx_utils/calibrated.rs`, `pooled_tensors` finds the MaxPool outputs that take over the
+range of the MaxPool input. `Activations::params` looks them up, so the QDQ pairs, the bias scales
+and the simulated model below all use the same range. Before saving, `fit_conv_biases` raises
+weight scales that would overflow the INT32 bias of an integer Conv.
 
 To compare range methods, `encode_simulated` in the same file builds the graph that would be
 saved, but stores the rounded weights as FP32. tract 0.21 applies the first scale of a

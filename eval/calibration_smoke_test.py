@@ -94,6 +94,25 @@ def build_relu_model(path, pool=False):
     onnx.save(model, path)
 
 
+def build_max_pool_model(path):
+    """Conv -> Relu -> MaxPool, then a Conv beside a second MaxPool, as in Inception blocks."""
+    rng = np.random.default_rng(67)
+    nodes = [helper.make_node("Conv", ["X", "w0"], ["c"], kernel_shape=[1, 1]), helper.make_node("Relu", ["c"], ["r"]),
+             helper.make_node("MaxPool", ["r"], ["p"], kernel_shape=[3, 3], strides=[2, 2], ceil_mode=1),
+             helper.make_node("Conv", ["p", "w1"], ["s"], kernel_shape=[1, 1]),
+             helper.make_node("MaxPool", ["p"], ["q"], kernel_shape=[3, 3], pads=[1] * 4),
+             helper.make_node("Conv", ["q", "w2"], ["t"], kernel_shape=[1, 1]), helper.make_node("Add", ["s", "t"], ["a"]),
+             helper.make_node("Conv", ["a", "w3"], ["Y"], kernel_shape=[1, 1])]
+    tensors = [numpy_helper.from_array(rng.normal(0, 0.5, (outputs, inputs, 1, 1)).astype(np.float32), f"w{i}")
+               for i, (inputs, outputs) in enumerate([(3, 4), (4, 4), (4, 4), (4, 2)])]
+    graph = helper.make_graph(nodes, "max_pool_smoke", [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 3, 8, 8])],
+                              [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 2, 4, 4])], tensors)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    model.ir_version = 8
+    onnx.checker.check_model(model, full_check=True)
+    onnx.save(model, path)
+
+
 def build_exported_model(path, opset, open_sizes=False):
     """Conv -> ReLU6 -> Dropout -> Conv -> flatten, written the way exporters did for this opset.
 
@@ -416,6 +435,18 @@ def main():
                 assert json.loads(report)["structure_preserved"] == complete, (name, complete)
                 if complete:
                     delete_relu(root / f"{name}.onnx")
+        print("[check] MaxPool between quantized values", flush=True)
+        source = root / "max_pool.onnx"
+        build_max_pool_model(source)
+        # A percentile would give the output of a MaxPool a different range than its input.
+        for name, flags in [("default", []), ("percentile", ["--method", "percentile:99.9"])]:
+            path = root / f"max_pool_{name}.onnx"
+            run(args.binary, "calibrate", source, "--data", data, "-o", path, *flags)
+            check_accuracy(source, path, held_out)
+            # ONNX Runtime converts the model input to integers once and only converts the output back.
+            operators = [n.op_type for n in onnx.load(path.with_suffix(".optimized.onnx")).graph.node]
+            assert (operators.count("QuantizeLinear"), operators.count("DequantizeLinear")) == (1, 1), (path.name, operators)
+            assert sum(op in ("MaxPool", "NhwcMaxPool") for op in operators) == 2, (path.name, operators)
         print("[check] open input sizes and older opsets", flush=True)
         ranges = []
         for opset in (7, 10, 11, 12, 13, 17):

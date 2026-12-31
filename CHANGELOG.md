@@ -14,17 +14,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output was quantized once before the ReLU and once after it. Operators such as Add now also read
   the quantized value of an activation that they share with a selected Conv. On the tested x64 CPU
   with one thread, MobileNetV2 took 4.6 ms instead of 7.6 ms (FP32 8.7 ms) and ResNet-18 11.0 ms
-  instead of 12.6 ms (FP32 30.0 ms); SqueezeNet did not change. With four threads, SqueezeNet took
-  up to 10% longer than before; it is the only one of
-  [18 models](eval/VISION_EVALUATION.md#speed-of-18-models) that became slower. MobileNetV2 accuracy
-  was 77.37% instead of 76.00% (FP32 78.21%). There is no option for the old output. `validate` and
+  instead of 12.6 ms (FP32 30.0 ms); SqueezeNet did not change. MobileNetV2 accuracy was 77.37%
+  instead of 76.00% (FP32 78.21%). There is no option for the old output. `validate` and
   `benchmark` account for the removed nodes. See [ReLU and ReLU6](CALIBRATION.md#relu-and-relu6)
   and the [measurements](eval/VISION_EVALUATION.md#removing-relu).
+- **Behavioral change:** if the input and the output of a MaxPool are both quantized, they now
+  share the range of the input. ONNX Runtime can then run the MaxPool on integers instead of
+  converting to floating point and back. GoogLeNet and SqueezeNet took 18 to 26% less time per
+  image, and five other networks with such a MaxPool 2 to 14% less. The outputs are slightly closer
+  to the FP32 model, and accuracy did not change measurably. See [MaxPool](CALIBRATION.md#maxpool)
+  and the [measurements](eval/VISION_EVALUATION.md#one-range-for-maxpool). With all changes
+  together, none of [18 models](eval/VISION_EVALUATION.md#speed-of-18-models) is measurably slower
+  than with 0.11.
 - **Behavioral change:** without a method, static Conv calibration now compares `minmax`,
   `percentile:99.999` and `percentile:99.99` on up to 32 of your samples and uses the one whose
   outputs are closest to the FP32 model. Before, it always used `percentile:99.99`. On 2,625
-  images, SqueezeNet lost 0.50 points of accuracy instead of 1.10, ResNet-18 gained 0.19 instead
-  of losing 0.15, and MobileNetV2 did not change (-0.84). Over 19 models, the new choice was 0.2
+  images, SqueezeNet lost 0.57 points of accuracy instead of 0.88, ResNet-18 lost nothing instead
+  of 0.08, and MobileNetV2 did not change (-0.84). Over 19 models, the new choice was 0.2
   points better on average and never worse. Calibrating with 100 samples took 1.4 to 7.3 seconds
   longer (21 to 53%). Pass `percentile:99.99` for the old behavior and speed. Matrix calibration
   keeps `minmax`. See [choosing a method](CALIBRATION.md#choosing-a-method).

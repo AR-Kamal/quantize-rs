@@ -299,15 +299,15 @@ accuracy. The last column is this version; 0.11 is shown for comparison:
 
 | Model | FP32 top-1, latency | Calibrated with 0.11 | Calibrated, after 0.11.1 |
 |-------|---------------------|----------------------|--------------------------|
-| ResNet-18 | 75.31%, 32.9 ms | 75.24%, 13.7 ms | 75.50%, 12.4 ms |
-| MobileNetV2 | 78.21%, 9.6 ms | 76.00%, 8.8 ms | 77.37%, 5.3 ms |
-| SqueezeNet | 59.66%, 7.1 ms | 58.55%, 4.8 ms | 59.16%, 4.6 ms |
+| ResNet-18 | 75.31%, 30.5 ms | 75.24%, 12.7 ms | 75.31%, 10.6 ms |
+| MobileNetV2 | 78.21%, 8.7 ms | 76.00%, 7.7 ms | 77.37%, 4.7 ms |
+| SqueezeNet | 59.66%, 6.3 ms | 58.55%, 4.4 ms | 59.09%, 3.4 ms |
 
 Compare the columns only with each other; the test set makes absolute accuracy incomparable to
 published numbers. See the [vision evaluation](eval/VISION_EVALUATION.md) for methods and limits.
 
 Other networks gain more or less. Of [18 calibrated models](eval/VISION_EVALUATION.md#speed-of-18-models),
-those made of Conv and ReLU ran 1.2 to 3.4 times as fast as FP32. EfficientNet-B0, ConvNeXt and
+those made of Conv and ReLU ran 1.4 to 3.5 times as fast as FP32. EfficientNet-B0, ConvNeXt and
 YOLOX-nano did not become faster.
 
 The reports include dataset scope, model hashes, runtime settings, latency,

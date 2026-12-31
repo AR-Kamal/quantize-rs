@@ -30,6 +30,8 @@ pub(crate) struct Activations<'a> {
     pub(crate) kind: ActivationType,
     /// Tensors that lost their ReLU. Quantizing them from zero upward replaces it.
     pub(crate) rectified: HashSet<String>,
+    /// Outputs of MaxPool nodes, with the quantized tensor whose range they take over.
+    pub(crate) pooled: HashMap<String, String>,
     /// Whether other operators also read the quantized inputs of the selected ones. Runtimes
     /// can then run an Add on integers, and the operator before it as well.
     pub(crate) share: bool,
@@ -278,6 +280,34 @@ impl OnnxModel {
             }
         }
         Ok((weights, edges.into_iter().collect()))
+    }
+
+    /// Outputs of MaxPool nodes that need no range of their own, and the tensor in `quantized`
+    /// that has the right one.
+    ///
+    /// A MaxPool only passes on some of its input values. Once these are quantized, the same
+    /// range represents its output exactly, and runtimes can run the MaxPool on integers. A
+    /// tensor that lost its ReLU after the MaxPool needs its own range, which replaces the ReLU.
+    pub(crate) fn pooled_tensors(
+        &self,
+        quantized: &[String],
+        rectified: &HashSet<String>,
+    ) -> HashMap<String, String> {
+        let mut pooled: HashMap<String, String> = HashMap::new();
+        let nodes = self.proto.graph.iter().flat_map(|g| &g.node);
+        for node in nodes.filter(|n| n.op_type == "MaxPool") {
+            let (Some(input), Some(output)) = (node.input.first(), node.output.first()) else {
+                continue;
+            };
+            // After another MaxPool, the range comes from the first one's input.
+            let source = pooled
+                .get(input)
+                .or_else(|| quantized.iter().find(|name| *name == input));
+            if let Some(source) = source.filter(|_| !rectified.contains(output)).cloned() {
+                pooled.insert(output.clone(), source);
+            }
+        }
+        pooled
     }
 
     pub(crate) fn save_calibrated(
@@ -600,6 +630,7 @@ fn needs_float_input(node: &NodeProto) -> bool {
 impl Activations<'_> {
     /// Quantization parameters of one tensor. Both integer types use this scale.
     fn params(&self, edge: &str) -> Result<QuantParams> {
+        let edge = self.pooled.get(edge).map_or(edge, String::as_str);
         let stat = self.stats.get(edge).ok_or_else(|| {
             unsupported(format!("missing activation statistics for tensor '{edge}'"))
         })?;

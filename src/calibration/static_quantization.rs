@@ -5,7 +5,7 @@ use super::{inference::Source, output_error::Reference, ActivationEstimator, Cal
 use crate::errors::Result;
 use crate::onnx_utils::Activations;
 use crate::{OnnxModel, QdqWeightInput, QuantConfig, QuantizeError, Quantizer};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Methods to compare when none is configured. On 19 pretrained CNNs, clipping more than the last
 /// one only helped two models, which were unusable with every method.
@@ -87,7 +87,8 @@ pub struct CalibrationReport {
 ///
 /// A ReLU or ReLU6 whose output is quantized next is removed, because quantizing from zero
 /// upward cuts off the same values. Operators that share the input of a selected Conv read its
-/// quantized value too, except AveragePool and Conv nodes that are not selected.
+/// quantized value too, except AveragePool and Conv nodes that are not selected. The output of a
+/// MaxPool between quantized tensors gets the range of its input.
 ///
 /// `QuantConfig::int8()` uses one scale per weight tensor. `with_per_channel(true)` is
 /// recommended and is the default of the CLI and Python calibration: it ran faster on every
@@ -154,6 +155,7 @@ pub fn quantize_static_with_report(
     }
     let rectified = model.remove_redundant_relus(&selected);
     let (weights, edges) = model.calibration_plan(&config)?;
+    let pooled = model.pooled_tensors(&edges, &rectified);
     let outputs = Quantizer::new(config).quantize_weights(&weights)?;
     if outputs
         .iter()
@@ -177,6 +179,7 @@ pub fn quantize_static_with_report(
         method: configured.unwrap_or_default(),
         kind: options.activation_type,
         rectified,
+        pooled,
         share: true,
     };
     let mut output_errors = Vec::new();
@@ -325,6 +328,7 @@ pub fn quantize_static_matrix(
         method,
         kind: ActivationType::Int8,
         rectified: HashSet::new(),
+        pooled: HashMap::new(),
         share: false,
     };
     model.save_calibrated_operators(&weights, &activations, output_path, &["MatMul", "Gemm"])

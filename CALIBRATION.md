@@ -33,6 +33,7 @@ now supports fixed FP32 `[1,K]` inputs through Rust and CLI.
   per-channel weights.
 - A ReLU or ReLU6 whose output is quantized next is [replaced](#relu-and-relu6) by that
   quantization.
+- A MaxPool output that is quantized gets [the range of the MaxPool input](#maxpool).
 - FP32 Conv weights inside the ONNX file, not in
   [a separate one](README.md#runtime-compatibility-and-limitations). Weight quantization may be
   per-tensor or axis-0 per-channel, symmetric or asymmetric. Per-channel weights are always
@@ -271,6 +272,18 @@ the QDQ pairs and runs the rest in floating point.
 
 **Changed after 0.11.1:** earlier versions kept every ReLU, and only selected Conv nodes read
 the quantized value of a shared input.
+
+## MaxPool
+
+A MaxPool only passes on some of its input values. If its input and its output are both
+quantized, they share the range of the input. It represents the output exactly, and ONNX Runtime
+can run the MaxPool on integers. With two slightly different ranges, it converts the values to
+floating point and back. See the [measurements](eval/VISION_EVALUATION.md#one-range-for-maxpool).
+
+If a ReLU after the MaxPool was removed, the output keeps its own range, because that range
+replaces the ReLU.
+
+**Changed after 0.11.1:** earlier versions measured a separate range for the MaxPool output.
 
 ## Input sizes
 
