@@ -1,5 +1,7 @@
 //! Static INT8 Conv calibration using representative FP32 samples.
-use quantize_rs::{quantize_static, CalibrationDataset, QuantConfig};
+use quantize_rs::{
+    quantize_static_with_report, CalibrationDataset, QuantConfig, StaticQuantizationOptions,
+};
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -21,7 +23,15 @@ fn main() -> anyhow::Result<()> {
     let config = QuantConfig::int8()
         .with_per_channel(!args.iter().any(|a| a == "--per-tensor"))
         .with_symmetric(true);
-    quantize_static(&model, &output, &dataset, config)?;
-    println!("Saved {output}. Compare output accuracy and latency on your deployment runtime.");
+    let options = StaticQuantizationOptions::default();
+    let report = quantize_static_with_report(&model, &output, &dataset, config, options)?;
+    for (method, error) in &report.output_errors {
+        println!(
+            "{method}: outputs differ by {:.1}% from FP32",
+            100.0 * error
+        );
+    }
+    println!("Saved {output}, using {}.", report.method);
+    println!("Compare output accuracy and latency on your deployment runtime.");
     Ok(())
 }

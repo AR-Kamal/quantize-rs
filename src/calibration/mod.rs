@@ -12,11 +12,13 @@ use std::path::Path;
 #[cfg(feature = "calibration")]
 pub mod inference;
 #[cfg(feature = "calibration")]
+mod output_error;
+#[cfg(feature = "calibration")]
 mod static_quantization;
 #[cfg(feature = "calibration")]
 pub use static_quantization::{
     quantize_static, quantize_static_matrix, quantize_static_with_options,
-    StaticQuantizationOptions,
+    quantize_static_with_report, CalibrationReport, StaticQuantizationOptions,
 };
 pub mod methods;
 pub mod stats;

@@ -517,7 +517,10 @@ pub fn calibrate(
     if native_int4 || bits != 8 || layer_bits.values().any(|b| *b != 8) {
         anyhow::bail!("static activation quantization supports INT8 only; use quantize for INT4 or mixed precision");
     }
-    let method: CalibrationMethod = method_str.parse()?;
+    let method: Option<CalibrationMethod> = match method_str {
+        "auto" => None,
+        name => Some(name.parse()?),
+    };
     let options = quantize_rs::StaticQuantizationOptions::default()
         .with_activation_type(activation_type.parse()?)
         .with_fold_batch_norm(fold_batch_norm);
@@ -539,7 +542,7 @@ pub fn calibrate(
         bits,
         per_channel,
         symmetric,
-        calibration_method: Some(method),
+        calibration_method: method,
         excluded_layers: excluded_layers.to_vec(),
         min_elements,
         layer_bits: layer_bits.clone(),
@@ -548,7 +551,20 @@ pub fn calibrate(
         "Calibrating INT8 Conv activations from {} samples...",
         dataset.len()
     );
-    quantize_rs::quantize_static_with_options(input_path, output_path, &dataset, config, options)?;
+    let calibration = quantize_rs::quantize_static_with_report(
+        input_path,
+        output_path,
+        &dataset,
+        config,
+        options,
+    )?;
+    if !calibration.output_errors.is_empty() {
+        println!("Output error against FP32 on these samples:");
+        for (method, error) in &calibration.output_errors {
+            println!("  {method}: {:.2}%", 100.0 * error);
+        }
+        println!("Using {}", calibration.method);
+    }
     let report = OnnxModel::load(output_path)?.validate_connectivity();
     if !report.valid {
         anyhow::bail!("saved model has invalid connectivity: {}", report.summary());

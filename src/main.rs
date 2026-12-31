@@ -59,6 +59,16 @@ fn parse_calibration_method(s: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// [`parse_calibration_method`] for Conv calibration, which can also choose the method itself.
+#[cfg(feature = "calibration")]
+fn parse_conv_calibration_method(s: &str) -> Result<String, String> {
+    if s.eq_ignore_ascii_case("auto") {
+        Ok("auto".into())
+    } else {
+        parse_calibration_method(s)
+    }
+}
+
 /// Parse the `--format` flag value.  Case-insensitive accepts `human` or `json`.
 fn parse_output_format(s: &str) -> Result<String, String> {
     match s.to_lowercase().as_str() {
@@ -296,8 +306,9 @@ enum Commands {
         #[arg(long)]
         per_tensor: bool,
 
-        /// Activation range: minmax, percentile[:NN] (99.9 if omitted), entropy or mse.
-        #[arg(long, default_value = "percentile:99.99", value_parser = parse_calibration_method)]
+        /// Activation range: auto, minmax, percentile[:NN] (99.9 if omitted), entropy or mse.
+        /// auto compares several methods and keeps the one whose outputs are closest to FP32.
+        #[arg(long, default_value = "auto", value_parser = parse_conv_calibration_method)]
         method: String,
 
         /// Integer type of activations; uint8 is usually faster on x64 CPUs.
@@ -528,10 +539,9 @@ mod tests {
             Commands::Calibrate { method, .. } | Commands::CalibrateMatrix { method, .. } => method,
             _ => unreachable!(),
         };
-        // The Conv command must agree with the library default.
         assert_eq!(
             method(&["quantize-rs", "calibrate", "m.onnx", "--data", "d.npy"]),
-            quantize_rs::calibration::methods::CalibrationMethod::default().to_string()
+            "auto"
         );
         assert!(matches!(
             Cli::try_parse_from(["quantize-rs", "calibrate", "m.onnx", "--data", "d.npy"])
@@ -551,6 +561,19 @@ mod tests {
             ]),
             "minmax"
         );
+    }
+
+    #[test]
+    fn only_conv_calibration_can_choose_the_method_itself() {
+        let parse = |command, method| {
+            let args = ["quantize-rs", command, "m.onnx", "--data", "d.npy"];
+            Cli::try_parse_from(args.iter().chain(&["--method", method]))
+        };
+        for method in ["auto", "AUTO", "minmax", "percentile:99.99"] {
+            assert!(parse("calibrate", method).is_ok(), "{method}");
+        }
+        assert!(parse("calibrate", "bogus").is_err());
+        assert!(parse("calibrate-matrix", "auto").is_err());
     }
 
     #[test]

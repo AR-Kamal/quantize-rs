@@ -192,10 +192,11 @@ quantize_rs.quantize_with_calibration(
 )
 ```
 
-Methods include `minmax`, `percentile`, `percentile:NN`, `entropy`, and `mse`. Since
-0.11.0 the default is `percentile:99.99`; in 0.10.0 it was `minmax` in Python and Rust
-and `percentile` (99.9) in the CLI. `minmax` can lose a lot of accuracy on MobileNet-style
-models; see the [vision evaluation](eval/VISION_EVALUATION.md) and compare methods on your model.
+Calibration tries several ways to choose the activation ranges and keeps the one whose outputs
+are closest to the FP32 model. The CLI prints these differences, Python returns them, and both
+warn if even the best one is large. To choose yourself, set `--method` (Python: `method`) to
+`minmax`, `percentile`, `percentile:NN`, `entropy` or `mse`. Versions after 0.11.1 do this; 0.11
+always used `percentile:99.99`. See [choosing a method](CALIBRATION.md#choosing-a-method).
 Activation ranges come from real inference; weight ranges come from the weights.
 Since 0.11.0, `calibrate` and `quantize_with_calibration` use symmetric per-channel weights by
 default; `--per-tensor` (Python: `per_channel=False`) selects one scale per weight tensor, which
@@ -257,6 +258,10 @@ configuration-file workflows.
 - **Restricted calibration.** Static paths reject unsupported input layouts,
   existing QDQ, custom domains, subgraphs, external tensors, and ONNX sections
   that cannot be preserved. tract's operator support also limits calibration.
+- **Not every CNN survives calibration.** Of 19 tested models, EfficientNet-B0 lost 26 points of
+  accuracy and MobileNetV3-Small 66. `calibrate` warns when the outputs differ a lot from the
+  FP32 model. With some layers left in FP32, these two lost 1.3 and 1.7 points; see
+  [how to do it](CALIBRATION.md#if-the-output-error-is-high).
 - **ONNX round-trip limits.** Weight-only saving does not preserve local functions,
   sparse initializers, or training information; loading emits a warning when
   these sections are present. Outputs that depend on them may be invalid.
@@ -289,9 +294,9 @@ accuracy. The last column is this version; 0.11 is shown for comparison:
 
 | Model | FP32 top-1, latency | Calibrated with 0.11 | Calibrated, after 0.11.1 |
 |-------|---------------------|----------------------|--------------------------|
-| ResNet-18 | 75.31%, 30.0 ms | 75.24%, 12.6 ms | 75.16%, 11.0 ms |
-| MobileNetV2 | 78.21%, 8.7 ms | 76.00%, 7.6 ms | 77.37%, 4.6 ms |
-| SqueezeNet | 59.66%, 6.3 ms | 58.55%, 4.4 ms | 58.55%, 4.4 ms |
+| ResNet-18 | 75.31%, 32.9 ms | 75.24%, 13.7 ms | 75.50%, 12.4 ms |
+| MobileNetV2 | 78.21%, 9.6 ms | 76.00%, 8.8 ms | 77.37%, 5.3 ms |
+| SqueezeNet | 59.66%, 7.1 ms | 58.55%, 4.8 ms | 59.16%, 4.6 ms |
 
 Compare the columns only with each other; the test set makes absolute accuracy incomparable to
 published numbers. See the [vision evaluation](eval/VISION_EVALUATION.md) for methods and limits.

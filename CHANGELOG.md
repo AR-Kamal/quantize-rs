@@ -18,8 +18,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of 76.00% (FP32 78.21%). There is no option for the old output. `validate` and
   `benchmark` account for the removed nodes. See [ReLU and ReLU6](CALIBRATION.md#relu-and-relu6)
   and the [measurements](eval/VISION_EVALUATION.md#removing-relu).
+- **Behavioral change:** without a method, static Conv calibration now compares `minmax`,
+  `percentile:99.999` and `percentile:99.99` on up to 32 of your samples and uses the one whose
+  outputs are closest to the FP32 model. Before, it always used `percentile:99.99`. On 2,625
+  images, SqueezeNet lost 0.50 points of accuracy instead of 1.10, ResNet-18 gained 0.19 instead
+  of losing 0.15, and MobileNetV2 did not change (-0.84). Over 19 models, the new choice was 0.2
+  points better on average and never worse. Calibrating with 100 samples took 1.4 to 7.3 seconds
+  longer (21 to 53%). Pass `percentile:99.99` for the old behavior and speed. Matrix calibration
+  keeps `minmax`. See [choosing a method](CALIBRATION.md#choosing-a-method).
+- Python `quantize_with_calibration` returns a `CalibrationReport` instead of `None`.
 - The README explains how to fix the error `kstring@2.0.5 requires rustc 1.96.0`, which some Rust
   projects get when they add quantize-rs.
+
+### Added
+
+- Calibration without a method reports how far the outputs of each compared method are from the
+  FP32 model, and warns if even the best one differs by more than 30%. This reveals models that do
+  not survive calibration, such as EfficientNet-B0 and MobileNetV3-Small, without labeled data.
+  The guide shows [how to keep their sensitive layers in FP32](CALIBRATION.md#if-the-output-error-is-high),
+  which reduced the loss from 26 and 66 points to 1.3 and 1.7.
+- `--method auto` (CLI) and `method="auto"` (Python), which are the new defaults, and
+  `quantize_static_with_report` and `CalibrationReport` (Rust).
 
 ## [0.11.1] - 2026-12-26
 

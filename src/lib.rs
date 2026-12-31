@@ -37,7 +37,7 @@ pub use calibration::inference::ActivationEstimator;
 #[cfg(feature = "calibration")]
 pub use calibration::{
     quantize_static, quantize_static_matrix, quantize_static_with_options,
-    StaticQuantizationOptions,
+    quantize_static_with_report, CalibrationReport, StaticQuantizationOptions,
 };
 pub use calibration::{stats::ActivationStats, CalibrationDataset};
 pub use config::Config;

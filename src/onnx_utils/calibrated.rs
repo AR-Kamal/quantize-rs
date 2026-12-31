@@ -9,6 +9,7 @@ use crate::calibration::{
 use crate::errors::{QuantizeError, Result};
 use crate::onnx_proto::{tensor_proto, tensor_shape_proto, type_proto, NodeProto, TensorProto};
 use crate::quantization::{QuantConfig, QuantParams};
+use prost::Message;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 fn unsupported(reason: impl Into<String>) -> QuantizeError {
@@ -234,6 +235,36 @@ impl OnnxModel {
         self.save_calibrated_operators(&weights, activations, path, &["Conv"])
     }
 
+    /// The model that [`Self::save_calibrated`] would write, encoded for inference with tract.
+    ///
+    /// The Conv weights have the same rounded values but are stored as FP32, because tract 0.21
+    /// uses the first scale of a per-channel DequantizeLinear for all channels.
+    pub(crate) fn encode_simulated(
+        &self,
+        weights: &[QdqWeightInput],
+        activations: &Activations,
+    ) -> Result<Vec<u8>> {
+        let mut weights = weights.to_vec();
+        self.fit_conv_biases(&mut weights, activations)?;
+        let mut candidate = self.with_activation_qdq(&weights, activations, &["Conv"])?;
+        let weights: HashMap<&str, &QdqWeightInput> = weights
+            .iter()
+            .map(|w| (w.original_name.as_str(), w))
+            .collect();
+        for tensor in candidate
+            .proto
+            .graph
+            .iter_mut()
+            .flat_map(|g| &mut g.initializer)
+        {
+            if let Some(weight) = weights.get(tensor.name.as_str()) {
+                tensor.float_data = dequantized_values(weight);
+                tensor.raw_data.clear();
+            }
+        }
+        Ok(candidate.proto.encode_to_vec())
+    }
+
     /// Raise weight scales that are too small for the Conv bias.
     ///
     /// Runtimes store the bias of an integer Conv as INT32 in steps of
@@ -286,6 +317,20 @@ impl OnnxModel {
         path: &str,
         operators: &[&str],
     ) -> Result<()> {
+        let mut candidate = self.with_activation_qdq(weights, activations, operators)?;
+        // Reuses the existing atomic writer and weight QDQ transform.
+        candidate.save_quantized(weights, path)?;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// A copy with QDQ pairs on the activations of the selected operators. Weights stay FP32.
+    fn with_activation_qdq(
+        &self,
+        weights: &[QdqWeightInput],
+        activations: &Activations,
+        operators: &[&str],
+    ) -> Result<Self> {
         let mut candidate = Self {
             proto: self.proto.clone(),
             dropped: self.dropped.clone(),
@@ -392,10 +437,7 @@ impl OnnxModel {
         if !report.valid {
             return Err(unsupported(report.summary()));
         }
-        // Reuses the existing atomic writer and weight QDQ transform.
-        candidate.save_quantized(weights, path)?;
-        *self = candidate;
-        Ok(())
+        Ok(candidate)
     }
 }
 
@@ -435,6 +477,23 @@ fn fit_bias(weight: &mut QdqWeightInput, bias: &[f32], input_scale: f32) {
         }
         weight.scales[c] = needed;
     }
+}
+
+/// The FP32 values that the integers of a Conv weight (channel axis 0) stand for.
+fn dequantized_values(weight: &QdqWeightInput) -> Vec<f32> {
+    let per_scale = weight.quantized_values.len() / weight.scales.len();
+    let parameters = weight.scales.iter().zip(&weight.zero_points);
+    weight
+        .quantized_values
+        .chunks_exact(per_scale)
+        .zip(parameters)
+        .flat_map(|(values, (scale, zero_point))| {
+            let zero_point = f32::from(*zero_point);
+            values
+                .iter()
+                .map(move |v| (f32::from(*v) - zero_point) * scale)
+        })
+        .collect()
 }
 
 fn fresh_names(used: &mut HashSet<String>, counter: &mut usize) -> [String; 5] {
@@ -567,6 +626,14 @@ mod tests {
         assert!((steps / MAX_QUANTIZED_BIAS - 1.0).abs() < 1e-6, "{steps}");
         // 127 * 1e-8 in steps of 9.3e-8.
         assert_eq!(w.quantized_values[2..], [14, -14]);
+    }
+
+    #[test]
+    fn dequantized_weights_use_the_parameters_of_their_channel() {
+        let per_channel = weight(&[1, -2, 3, -4], &[0.5, 2.0], &[0, 0]);
+        assert_eq!(dequantized_values(&per_channel), [0.5, -1.0, 6.0, -8.0]);
+        let per_tensor = weight(&[1, -2, 3, -4], &[0.5], &[-2]);
+        assert_eq!(dequantized_values(&per_tensor), [1.5, 0.0, 2.5, -1.0]);
     }
 
     #[test]

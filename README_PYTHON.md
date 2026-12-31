@@ -73,7 +73,7 @@ Indirect weights through Reshape/Transpose are skipped. See
 ```python
 quantize_with_calibration(
     input_path, output_path, calibration_data=None, bits=8, per_channel=True,
-    method="percentile:99.99", num_samples=100, sample_shape=None, native_int4=False,
+    method="auto", num_samples=100, sample_shape=None, native_int4=False,
     symmetric=False, excluded_layers=None, min_elements=0, layer_bits=None,
     activation_type="uint8", fold_batch_norm=True,
 )
@@ -82,11 +82,12 @@ quantize_with_calibration(
 ```python
 import quantize_rs
 
-quantize_rs.quantize_with_calibration(
+report = quantize_rs.quantize_with_calibration(
     "model.onnx", "calibrated.onnx", calibration_data="samples.npy",
     excluded_layers=["sensitive.weight"], min_elements=16,
     layer_bits={"conv.weight": 8},
 )
+print(report.method, report.output_errors)
 ```
 
 This function runs real inference to measure selected Conv activation tensors,
@@ -101,7 +102,7 @@ because the quantization does the same. Other operators remain floating point.
 | `bits` | Must be 8 |
 | `per_channel` | One symmetric scale per Conv output channel (default; `False` in 0.10.0). `False` uses one scale per weight tensor and is usually slower |
 | `symmetric` | Only matters with `per_channel=False`; per-channel weights are always symmetric. Activations always use scalar asymmetric 8-bit parameters |
-| `method` | `percentile:99.99` (default; `minmax` in 0.10.0), `minmax`, `percentile` (99.9), `percentile:NN`, `entropy`, or `mse` |
+| `method` | `auto` (default; `percentile:99.99` in 0.11, `minmax` in 0.10.0), `minmax`, `percentile` (99.9), `percentile:NN`, `entropy`, or `mse` |
 | `excluded_layers` | Conv initializer names to exclude |
 | `min_elements` | Skip smaller Conv weights |
 | `layer_bits` | Conv initializer overrides; only 8 supported |
@@ -110,6 +111,12 @@ because the quantization does the same. Other operators remain floating point.
 | `native_int4` | Must be False; use `quantize` for INT4 |
 | `num_samples` | Legacy argument retained for compatibility; unused with data |
 | `sample_shape` | Optional assertion that the supplied dataset has this sample shape |
+
+Returns a `CalibrationReport`. `method` is the method of the saved model. With `auto`,
+`output_errors` holds the difference between the outputs of the quantized and the FP32 model
+for each compared method (0.05 is 5%); the smallest one is used, with a warning if even that one
+is above 30%. For any other `method`, it is empty. See
+[choosing a method](https://github.com/AR-Kamal/quantize-rs/blob/master/CALIBRATION.md#choosing-a-method).
 
 Requires opset >= 13 and one fixed FP32 NCHW model input with batch 1. Missing
 calibration data, dynamic/multiple inputs, existing QDQ, custom domains/subgraphs,

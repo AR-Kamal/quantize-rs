@@ -19,7 +19,8 @@ See [CALIBRATION.md](CALIBRATION.md) for its precise restrictions and migration.
 | `src/onnx_utils/relu.rs` | Removing ReLU and ReLU6 nodes that the quantization after them replaces |
 | `src/onnx_utils/matrix_calibrated.rs` | Experimental MatMul/Gemm eligibility, fixed `[1,K]` input validation and calibration planning |
 | `src/onnx_utils/quantization_nodes.rs` | Internal protobuf builders and native INT4 wire packing |
-| `src/calibration/static_quantization.rs` | Public `quantize_static` orchestration and representative dataset validation |
+| `src/calibration/static_quantization.rs` | Public `quantize_static` orchestration, dataset validation and automatic choice of the range method |
+| `src/calibration/output_error.rs` | Difference between the outputs of a quantized model and its FP32 source, measured with tract |
 | `src/calibration/inference.rs` | tract inference, original tensor labels and activation statistics collection |
 | `src/calibration/stats.rs` | Histograms and MinMax/Percentile/Entropy/MSE range optimization |
 | `src/calibration/mod.rs` | FP32 sample datasets, `.npy` and optional safetensors input |
@@ -62,6 +63,8 @@ quantize_static(input_path, output_path, dataset, config)
   -> Quantizer::new(config): quantize weights from their own ranges
   -> ActivationEstimator::for_tensors: expose only selected activation edges
   -> real tract inference and tensor-name-keyed activation statistics
+  -> compare_methods, only without a configured method: build the model for each candidate
+     method in memory, run it with tract and keep the method with the smallest output error
   -> save_calibrated: build candidate model with activation QDQ
   -> validate connectivity, insert weight DQ, reuse atomic writer
 ```
@@ -80,6 +83,10 @@ node before it takes the ReLU output name. That tensor is only correct again onc
 quantized from zero upward, so its name is passed to `save_calibrated` in `Activations::rectified`.
 Before saving, `fit_conv_biases` in `src/onnx_utils/calibrated.rs` raises weight scales that
 would overflow the INT32 bias of an integer Conv.
+
+To compare range methods, `encode_simulated` in the same file builds the graph that would be
+saved, but stores the rounded weights as FP32. tract 0.21 applies the first scale of a
+per-channel DequantizeLinear to every channel, so it cannot run the saved model correctly.
 
 Each selected Conv input receives scalar UINT8 QDQ (INT8 on request). Other operators that read
 the same edge get the quantized value too, except excluded Conv nodes and AveragePool; model
@@ -149,8 +156,8 @@ operators explicitly. The Conv entry point still selects Conv only. See
 - `tests/integration.rs` covers weight saving, errors and rejection of legacy
   calibrated-weight calls.
 - `tests/static_calibration.rs` runs actual tract inference on generated graphs;
-  it checks dataset sensitivity, weight independence, per-channel settings,
-  filtering, shared edges, naming collisions and failure preservation.
+  it checks dataset sensitivity, weight independence, per-channel settings, the automatic
+  choice of a method, filtering, shared edges, naming collisions and failure preservation.
 - `tests/operator_selection.rs` covers weight roles, inferred axes, sharing,
   filters and mixed-bit propagation; `eval/operator_axes_smoke_test.py` checks
   MatMul/Gemm serialization, ONNX Runtime optimization parity and Python routing.
@@ -163,7 +170,7 @@ operators explicitly. The Conv entry point still selects Conv only. See
   schemas and fails if an operator that changed has no test.
 - `eval/calibration_smoke_test.py` checks static Conv output accuracy on held-out
   synthetic samples with ORT optimizations enabled and disabled, all four range
-  methods, CLI reports and Python API parity.
+  methods, CLI reports and Python API parity. It also measures the reported output errors in ORT.
 - `eval/cnn_evaluation.py` compares all three variants on labeled image data.
   The MNIST preset uses 1,000 training examples and all 10,000 held-out test images.
   See [the evaluation report](eval/CNN_EVALUATION.md) for results and limitations.

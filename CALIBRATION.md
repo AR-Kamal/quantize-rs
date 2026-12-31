@@ -37,8 +37,8 @@ now supports fixed FP32 `[1,K]` inputs through Rust and CLI.
 - Scalar asymmetric UINT8 activation quantization, or INT8 on request. Zero is included in
   each range. `symmetric` controls weights only, and weights are always INT8.
   See [activation type](#activation-type).
-- MinMax, Percentile, Entropy and MSE activation range estimation. The default is
-  `percentile:99.99`. See [choosing a method](#choosing-a-method).
+- MinMax, Percentile, Entropy and MSE activation range estimation. By default, several
+  methods are compared. See [choosing a method](#choosing-a-method).
 - Nonempty, finite representative FP32 samples matching the model input without
   its batch dimension: dataset shape `[samples, C, H, W]`.
 
@@ -106,19 +106,88 @@ shared with weight-only quantization and stays per-tensor unless you call
 
 ## Choosing a method
 
-- `percentile:99.99` (default) ignores the most extreme 0.01% of values on each side.
+The method decides how much of the observed range each activation keeps. No method was best on
+every model in the [vision evaluation](eval/VISION_EVALUATION.md#choosing-the-method-automatically),
+so by default (`auto`) calibration compares `minmax`, `percentile:99.999` and `percentile:99.99`.
+It builds the quantized model for each of them, runs it on up to 32 of your samples and keeps the
+one whose outputs are closest to the FP32 model. Labels are not needed. The CLI prints the result:
+
+```text
+Output error against FP32 on these samples:
+  minmax: 33.41%
+  percentile:99.999: 23.26%
+  percentile:99.99: 17.34%
+Using percentile:99.99
+```
+
+The output error is the size of the difference between the quantized and the FP32 outputs,
+relative to the FP32 outputs (L2 norms), averaged over the samples. Use it to compare methods for
+one model. It is not a loss of accuracy: the MobileNetV2 above lost less than one point of top-1
+accuracy. Always measure accuracy on held-out data.
+
+### If the output error is high
+
+Above 30% you get a warning, because the model has probably lost much accuracy. Some
+architectures do not survive this kind of quantization: EfficientNet-B0 and MobileNetV3-Small
+were unusable with every method, and one of two MobileNetV3-Large models lost 4.5 points. See the
+[list of tested models](eval/VISION_EVALUATION.md#choosing-the-method-automatically). You can:
+
+- **Keep sensitive layers in FP32.** With the first Conv, the depthwise and the
+  squeeze-and-excitation layers in FP32, these models lost at most 1.7 points and were even
+  [faster](eval/VISION_EVALUATION.md#keeping-sensitive-layers-in-fp32) than fully calibrated ones.
+  Leaving out only one of these groups was not enough for MobileNetV3-Small.
+- **Quantize only the weights** with `quantize --per-channel`. These models lost at most 0.7
+  points that way. The file gets smaller, but the model ran slower than FP32.
+
+`--exclude` (Python: `excluded_layers`) takes the initializer names of the weights to leave out.
+This finds the sensitive layers and calibrates the rest:
+
+```python
+import onnx, quantize_rs
+
+graph = onnx.shape_inference.infer_shapes(onnx.load("model.onnx")).graph
+size = {v.name: [d.dim_value for d in v.type.tensor_type.shape.dim][2:]
+        for v in [*graph.input, *graph.value_info]}
+convs = [n for n in graph.node if n.op_type == "Conv"]
+depthwise = lambda n: any(a.name == "group" and a.i > 1 for a in n.attribute)
+# Squeeze-and-excitation layers read a 1x1 image.
+sensitive = [n.input[1] for n in convs
+             if n is convs[0] or depthwise(n) or size[n.input[0]] == [1, 1]]
+
+report = quantize_rs.quantize_with_calibration(
+    "model.onnx", "calibrated.onnx", calibration_data="samples.npy", excluded_layers=sensitive)
+print(report.method, report.output_errors)
+```
+
+### Setting the method
+
+You can also set the method. Nothing is compared then, so calibration is faster:
+
 - `minmax` keeps the full observed range. One extreme value then costs resolution for all
-  others. It lost far more accuracy than the default on MobileNetV2.
-- `percentile` without a number means 99.9, which clips more.
+  others.
+- `percentile:99.99` ignores the most extreme 0.01% of values on each side. Any other number
+  works too. `percentile` without a number means 99.9, which clips more.
 - `mse` and `entropy` choose between five fixed percentiles from 99 to 99.99. They are not
   a full search and never return the full range.
 
-No method was best on every model in the [vision evaluation](eval/VISION_EVALUATION.md).
-Compare at least the default and `minmax` on held-out data for your model.
+If two methods are almost equally good, another CPU or version may choose the other one. Set the
+method to get the same model everywhere. If the outputs cannot be compared, for example because
+the model returns only integers, calibration prints a warning and uses `percentile:99.99`.
 
-**Changed in 0.11.0:** the default was `minmax` in Python and Rust and `percentile`
-(99.9) in the CLI. Pass `minmax` or `percentile:99.9` explicitly to keep earlier results.
-`calibrate-matrix` and `quantize_static_matrix` still default to `minmax`.
+In Python, `quantize_with_calibration` returns the errors. In Rust, leave
+`QuantConfig::calibration_method` at `None` and call `quantize_static_with_report`:
+
+```rust
+use quantize_rs::{quantize_static_with_report, StaticQuantizationOptions};
+
+let options = StaticQuantizationOptions::default();
+let report = quantize_static_with_report("model.onnx", "calibrated.onnx", &samples, config, options)?;
+println!("{}: {:?}", report.method, report.output_errors);
+```
+
+**Changed after 0.11.1:** 0.11 used `percentile:99.99` for every model. Set it to keep those
+results. In 0.10.0 the default was `minmax` in Python and Rust and `percentile` (99.9) in the
+CLI. `calibrate-matrix` and `quantize_static_matrix` still default to `minmax` and cannot choose.
 
 ## Activation type
 
@@ -224,8 +293,8 @@ collisions, graph connectivity and rejection behavior.
 `eval/calibration_smoke_test.py` checks a two-Conv graph in ONNX Runtime with and
 without graph optimizations. It uses held-out synthetic inputs from the calibration
 distribution and bounds relative output RMSE to 5% for all four range methods.
-It also checks that the CLI and Python defaults match `percentile:99.99` with per-channel
-weights, and that every weight setting runs.
+It also checks that the reported output errors match ONNX Runtime, that the default equals the
+best compared method with per-channel weights, and that every weight setting runs.
 It also checks CLI validation/benchmark reports and, with `--python`, the actual
 installed Python extension's selection controls and errors.
 

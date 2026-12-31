@@ -4,8 +4,8 @@ use prost::Message;
 use quantize_rs::calibration::methods::{ActivationType, CalibrationMethod};
 use quantize_rs::onnx_proto::{self as pb, tensor_proto::DataType};
 use quantize_rs::{
-    quantize_static, quantize_static_with_options, CalibrationDataset, OnnxModel, QuantConfig,
-    Quantizer, StaticQuantizationOptions,
+    quantize_static, quantize_static_with_options, quantize_static_with_report, CalibrationDataset,
+    CalibrationReport, OnnxModel, QuantConfig, Quantizer, StaticQuantizationOptions,
 };
 
 fn value(name: &str, dims: &[i64]) -> pb::ValueInfoProto {
@@ -83,7 +83,8 @@ fn test_real_calibration_changes_activations_not_weights() {
     for per_channel in [false, true] {
         let cfg = QuantConfig::int8()
             .with_per_channel(per_channel)
-            .with_symmetric(true);
+            .with_symmetric(true)
+            .with_calibration(CalibrationMethod::Percentile(99.99));
         let weight_only = Quantizer::new(cfg.clone())
             .quantize_model(&OnnxModel::load(&src).unwrap())
             .unwrap();
@@ -528,40 +529,96 @@ fn test_per_channel_weights_are_always_symmetric() {
     assert_ne!(run(false, false).0, run(false, true).0);
 }
 
-#[test]
-fn test_default_method_ignores_rare_outliers_and_minmax_keeps_them() {
-    let dir = tempfile::tempdir().unwrap();
-    let (src, dst) = (dir.path().join("source.onnx"), dir.path().join("out.onnx"));
-    std::fs::write(&src, model().encode_to_vec()).unwrap();
-    // 40,000 values within [-1, 1] and a single outlier (0.0025% of the data).
+/// 40,000 values within [-1, 1], of which one (0.0025%) is replaced.
+fn samples_with_outlier(outlier: f32) -> CalibrationDataset {
     let mut samples: Vec<Vec<f32>> = (0..10_000)
         .map(|i| {
-            let v = i as f32 / 10_000.0;
+            let v = 0.5 + i as f32 / 20_000.0;
             vec![v, -v, v / 2.0, -v / 2.0]
         })
         .collect();
-    samples[0][0] = 20.0;
-    let dataset = CalibrationDataset::from_samples(samples, vec![1, 2, 2]).unwrap();
-    let scale = |method: Option<CalibrationMethod>| {
-        let mut config = QuantConfig::int8();
-        config.calibration_method = method;
-        quantize_static(
-            src.to_str().unwrap(),
-            dst.to_str().unwrap(),
-            &dataset,
-            config,
-        )
-        .unwrap();
-        input_scale(&dst)
-    };
-    let default = scale(None);
-    assert_eq!(default, scale(Some(CalibrationMethod::Percentile(99.99))));
-    assert!(
-        default < 0.01,
-        "outlier widened the default range: {default}"
+    samples[0][0] = outlier;
+    CalibrationDataset::from_samples(samples, vec![1, 2, 2]).unwrap()
+}
+
+/// Calibrate with a method, or with the automatic choice, and return the saved file too.
+fn calibrate_with(
+    model: &pb::ModelProto,
+    dataset: &CalibrationDataset,
+    method: Option<CalibrationMethod>,
+) -> (CalibrationReport, Vec<u8>, f32) {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("source.onnx"), dir.path().join("out.onnx"));
+    std::fs::write(&src, model.encode_to_vec()).unwrap();
+    let mut config = QuantConfig::int8().with_per_channel(true);
+    config.calibration_method = method;
+    let report = quantize_static_with_report(
+        src.to_str().unwrap(),
+        dst.to_str().unwrap(),
+        dataset,
+        config,
+        StaticQuantizationOptions::default(),
     );
-    let minmax = scale(Some(CalibrationMethod::MinMax));
+    (
+        report.unwrap(),
+        std::fs::read(&dst).unwrap(),
+        input_scale(&dst),
+    )
+}
+
+#[test]
+fn test_percentile_ignores_rare_outliers_and_minmax_keeps_them() {
+    let dataset = samples_with_outlier(20.0);
+    let scale = |method| calibrate_with(&model(), &dataset, Some(method)).2;
+    let percentile = scale(CalibrationMethod::Percentile(99.99));
+    assert!(percentile < 0.01, "outlier widened the range: {percentile}");
+    let minmax = scale(CalibrationMethod::MinMax);
     assert!((minmax - 21.0 / 255.0).abs() < 1e-3, "{minmax}");
+}
+
+#[test]
+fn test_automatic_method_is_the_one_closest_to_the_original_outputs() {
+    // Cutting off a small outlier costs more than the coarser steps that keep it.
+    // For a large outlier it is the other way round.
+    for (outlier, keeps_it) in [(5.0, true), (200.0, false)] {
+        let dataset = samples_with_outlier(outlier);
+        let (report, bytes, scale) = calibrate_with(&model(), &dataset, None);
+        assert_eq!(scale * 255.0 > outlier, keeps_it, "{outlier}: {report:?}");
+        let error = |method: &CalibrationMethod| {
+            let mut errors = report.output_errors.iter();
+            errors
+                .find(|(m, _)| m.to_string() == method.to_string())
+                .unwrap()
+                .1
+        };
+        let chosen = error(&report.method);
+        assert!(chosen > 0.0);
+        assert!(report.output_errors.iter().all(|(_, e)| *e >= chosen));
+        // The saved model is the same as with that method configured, which compares nothing.
+        let (configured, expected, _) = calibrate_with(&model(), &dataset, Some(report.method));
+        assert!(bytes == expected);
+        assert_eq!(configured.method.to_string(), report.method.to_string());
+        assert!(configured.output_errors.is_empty());
+    }
+}
+
+#[test]
+fn test_models_that_cannot_be_compared_use_the_default_method() {
+    // The only output holds integers, so there is no distance to the original.
+    let mut m = model();
+    let g = m.graph.as_mut().unwrap();
+    g.node[0].output[0] = "c".into();
+    g.node.push(node("ArgMax", &["c"], "Y"));
+    g.output = vec![value("Y", &[1, 2, 2, 2])];
+    let output = g.output[0].r#type.as_mut().unwrap().value.as_mut().unwrap();
+    if let pb::type_proto::Value::TensorType(tensor) = output {
+        tensor.elem_type = DataType::Int64 as i32;
+    }
+    let dataset = samples_with_outlier(5.0);
+    let (report, bytes, _) = calibrate_with(&m, &dataset, None);
+    assert!(report.output_errors.is_empty());
+    assert_eq!(report.method.to_string(), "percentile:99.99");
+    assert!(bytes == calibrate_with(&m, &dataset, Some(CalibrationMethod::default())).1);
 }
 
 #[test]

@@ -1,10 +1,24 @@
 //! Static INT8 activation quantization for selected Conv layers.
 
-use super::{methods::ActivationType, ActivationEstimator, CalibrationDataset};
+use super::methods::{ActivationType, CalibrationMethod};
+use super::{output_error::Reference, ActivationEstimator, CalibrationDataset};
 use crate::errors::Result;
 use crate::onnx_utils::Activations;
-use crate::{OnnxModel, QuantConfig, QuantizeError, Quantizer};
+use crate::{OnnxModel, QdqWeightInput, QuantConfig, QuantizeError, Quantizer};
 use std::collections::HashSet;
+
+/// Methods to compare when none is configured. On 19 pretrained CNNs, clipping more than the last
+/// one only helped two models, which were unusable with every method.
+const CANDIDATES: [CalibrationMethod; 3] = [
+    CalibrationMethod::MinMax,
+    CalibrationMethod::Percentile(99.999),
+    CalibrationMethod::Percentile(99.99),
+];
+
+/// Output error above which the user is warned. With the chosen method, 16 of the same 19 CNNs had
+/// up to 0.2 and lost at most 1.5 points of top-1 accuracy. The others lost 4.5 points at 0.46, 66
+/// at 0.79 and 26 at 0.87.
+const HIGH_OUTPUT_ERROR: f64 = 0.3;
 
 /// Options for [`quantize_static_with_options`] beyond [`QuantConfig`].
 ///
@@ -44,6 +58,19 @@ impl StaticQuantizationOptions {
     }
 }
 
+/// What [`quantize_static_with_report`] chose and measured.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CalibrationReport {
+    /// Activation range method of the saved model.
+    pub method: CalibrationMethod,
+    /// Every method that was compared, with the relative difference between its outputs and
+    /// those of the FP32 model on the calibration samples (0.05 is 5%).
+    ///
+    /// Empty if [`QuantConfig::calibration_method`] is set, because nothing is compared then.
+    pub output_errors: Vec<(CalibrationMethod, f64)>,
+}
+
 /// Quantize selected Conv weights and their input/output activation edges.
 ///
 /// Requires an inline FP32 model at opset >= 13, one fixed NCHW input with
@@ -51,8 +78,11 @@ impl StaticQuantizationOptions {
 /// quantization is supported: INT8 weights and UINT8 activations. Use
 /// [`quantize_static_with_options`] for INT8 activations. Other operators stay floating point. Exclusions and minimum
 /// element counts apply to Conv weights; a shared activation can still carry
-/// the quantized output of a selected upstream Conv. Activation ranges use the
-/// 99.99th percentile unless `config.calibration_method` is set.
+/// the quantized output of a selected upstream Conv.
+///
+/// Unless `config.calibration_method` is set, several activation range methods are compared
+/// and the one whose outputs are closest to the FP32 model is used. Call
+/// [`quantize_static_with_report`] to see the result.
 ///
 /// A ReLU or ReLU6 whose output is quantized next is removed, because quantizing from zero
 /// upward cuts off the same values. Operators that share the input of a selected Conv read its
@@ -86,9 +116,21 @@ pub fn quantize_static_with_options(
     input_path: &str,
     output_path: &str,
     dataset: &CalibrationDataset,
-    mut config: QuantConfig,
+    config: QuantConfig,
     options: StaticQuantizationOptions,
 ) -> Result<()> {
+    quantize_static_with_report(input_path, output_path, dataset, config, options).map(|_| ())
+}
+
+/// [`quantize_static_with_options`] that also returns the activation range method it used and
+/// how close the compared methods came to the FP32 model.
+pub fn quantize_static_with_report(
+    input_path: &str,
+    output_path: &str,
+    dataset: &CalibrationDataset,
+    mut config: QuantConfig,
+    options: StaticQuantizationOptions,
+) -> Result<CalibrationReport> {
     // ONNX Runtime's integer Conv rejects per-channel weights whose zero points differ,
     // so the saved model would not run.
     config.symmetric |= config.per_channel;
@@ -114,8 +156,10 @@ pub fn quantize_static_with_options(
         });
     }
     // Validate method values even when callers construct the enum directly.
-    let method = config.calibration_method.unwrap_or_default();
-    let _: super::methods::CalibrationMethod = method.to_string().parse()?;
+    let configured = config.calibration_method;
+    if let Some(method) = configured {
+        let _: CalibrationMethod = method.to_string().parse()?;
+    }
     let (weights, _) = model.calibration_plan(&config)?;
     let selected = weights.into_iter().map(|w| w.name).collect();
     if options.fold_batch_norm && config.per_channel {
@@ -144,14 +188,65 @@ pub fn quantize_static_with_options(
         .map(|(k, v)| (k, v.clone()))
         .collect();
     let mut model = estimator.into_model();
-    let activations = Activations {
+    let mut activations = Activations {
         stats: &stats,
-        method,
+        method: configured.unwrap_or_default(),
         kind: options.activation_type,
         rectified,
         share: true,
     };
-    model.save_calibrated(&weights, &activations, output_path)
+    let mut output_errors = Vec::new();
+    if configured.is_none() {
+        match compare_methods(&model, &weights, &mut activations, input_path, dataset) {
+            Ok(errors) => output_errors = errors,
+            Err(e) => log::warn!(
+                "cannot choose the calibration method automatically, using {}: {e}",
+                CalibrationMethod::default()
+            ),
+        }
+        let best = output_errors
+            .iter()
+            .filter(|(_, error)| error.is_finite())
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        // Without a comparison, the default method is used.
+        activations.method = best.map_or_else(CalibrationMethod::default, |(method, _)| *method);
+        if let Some((_, error)) = best.filter(|(_, error)| *error > HIGH_OUTPUT_ERROR) {
+            log::warn!(
+                "the outputs of the quantized model differ by {:.0}% from the FP32 model, so it \
+                 may have lost much accuracy",
+                100.0 * error
+            );
+        }
+    }
+    model.save_calibrated(&weights, &activations, output_path)?;
+    Ok(CalibrationReport {
+        method: activations.method,
+        output_errors,
+    })
+}
+
+/// Output error of each candidate method. Leaves the last one set in `activations`.
+fn compare_methods(
+    model: &OnnxModel,
+    weights: &[QdqWeightInput],
+    activations: &mut Activations,
+    input_path: &str,
+    dataset: &CalibrationDataset,
+) -> Result<Vec<(CalibrationMethod, f64)>> {
+    let reference = Reference::new(input_path, dataset)?;
+    let mut errors = Vec::new();
+    for method in CANDIDATES {
+        activations.method = method;
+        let candidate = model.encode_simulated(weights, activations)?;
+        errors.push((method, reference.output_error(candidate)?));
+    }
+    if errors.iter().any(|(_, error)| error.is_finite()) {
+        Ok(errors)
+    } else {
+        Err(QuantizeError::Calibration {
+            reason: "the model outputs are not finite".into(),
+        })
+    }
 }
 
 /// Experimental activation QDQ for fixed-input MatMul/Gemm feed-forward graphs.
@@ -191,8 +286,8 @@ pub fn quantize_static_matrix(
     // Other defaults have not been evaluated for matrix graphs.
     let method = config
         .calibration_method
-        .unwrap_or(super::methods::CalibrationMethod::MinMax);
-    let _: super::methods::CalibrationMethod = method.to_string().parse()?;
+        .unwrap_or(CalibrationMethod::MinMax);
+    let _: CalibrationMethod = method.to_string().parse()?;
     let (weights, edges) = model.matrix_calibration_plan(&config)?;
     let outputs = Quantizer::new(config).quantize_selected_weights(&weights)?;
     if outputs

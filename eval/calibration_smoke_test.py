@@ -9,6 +9,7 @@ import argparse
 from contextlib import nullcontext
 import platform
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -178,6 +179,23 @@ def check_accuracy(src, dst, samples):
         np.testing.assert_allclose(exact.run(None, inputs)[0], b, atol=1e-5, rtol=1e-4, err_msg=context)
 
 
+def output_error(src, dst, samples):
+    """Mean relative difference between the outputs of both models in ONNX Runtime."""
+    reference, quantized = [ort.InferenceSession(str(p), cpu_session_options(), providers=["CPUExecutionProvider"]) for p in (src, dst)]
+    pairs = [(reference.run(None, {"X": s[None]})[0], quantized.run(None, {"X": s[None]})[0]) for s in samples]
+    return float(np.mean([np.linalg.norm(actual - expected) / np.linalg.norm(expected) for expected, actual in pairs]))
+
+
+def check_automatic_choice(output, src, dst, samples):
+    """The CLI must report what ONNX Runtime measures and use the best method. Returns the reported values."""
+    errors = {method: float(error) / 100 for method, error in re.findall(r"^  (\S+): ([\d.]+)%$", output, re.MULTILINE)}
+    chosen = re.search(r"^Using (\S+)$", output, re.MULTILINE).group(1)
+    assert len(errors) > 1 and errors[chosen] == min(errors.values()), output
+    measured = output_error(src, dst, samples)
+    assert abs(measured - errors[chosen]) < 0.0005, f"{dst.name}: reported {errors[chosen]}, ONNX Runtime {measured}"
+    return errors, chosen
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True)
@@ -194,10 +212,11 @@ def main():
         src, data = root / "model.onnx", root / "samples.npy"
         build_model(src)
         rng = np.random.default_rng(42)
-        np.save(data, rng.uniform(-1, 1, (24, 3, 8, 8)).astype(np.float32))
+        calibration = rng.uniform(-1, 1, (24, 3, 8, 8)).astype(np.float32)
+        np.save(data, calibration)
         held_out = rng.uniform(-1, 1, (5, 3, 8, 8)).astype(np.float32)
         np.save(root / "held_out.npy", held_out)
-        for method in ["minmax", "percentile:99.99", "percentile:99.9", "entropy", "mse"]:
+        for method in ["minmax", "percentile:99.999", "percentile:99.99", "percentile:99.9", "entropy", "mse"]:
             print(f"[check] {method}: CLI Conv calibration", flush=True)
             dst = root / f"{method.replace(':', '_')}.onnx"
             run(args.binary, "calibrate", src, "--data", data, "-o", dst, "--method", method, "--per-channel", "--symmetric")
@@ -207,10 +226,22 @@ def main():
             assert json.loads(run(args.binary, "validate", src, dst, "--format", "json").stdout)["validation_passed"]
             assert json.loads(run(args.binary, "benchmark", src, dst, "--format", "json").stdout)["structure_preserved"]
             print(f"[ok] {method}: activation QDQ, ORT accuracy and optimization parity")
+        print("[check] automatic choice of the method", flush=True)
         default = root / "default.onnx"
-        run(args.binary, "calibrate", src, "--data", data, "-o", default, "--per-channel", "--symmetric")
-        assert default.read_bytes() == (root / "percentile_99.99.onnx").read_bytes()
-        assert default.read_bytes() != (root / "minmax.onnx").read_bytes()
+        output = run(args.binary, "calibrate", src, "--data", data, "-o", default, "--per-channel", "--symmetric").stdout
+        errors, chosen = check_automatic_choice(output, src, default, calibration)
+        for method, error in errors.items():
+            path = root / f"{method.replace(':', '_')}.onnx"
+            assert abs(output_error(src, path, calibration) - error) < 0.0005, method
+            assert (path.read_bytes() == default.read_bytes()) == (method == chosen), method
+        output = run(args.binary, "calibrate", src, "--data", data, "-o", root / "auto.onnx", "--method", "auto").stdout
+        assert check_automatic_choice(output, src, root / "auto.onnx", calibration) == (errors, chosen)
+        assert (root / "auto.onnx").read_bytes() == default.read_bytes()
+        # Large samples leave too few steps for small ones, whatever the method: the user must be told.
+        mixed, warning = root / "mixed.npy", "may have lost much accuracy"
+        np.save(mixed, calibration * np.where(np.arange(len(calibration)) % 2, 1000, 1).astype(np.float32)[:, None, None, None])
+        assert warning not in run(args.binary, "calibrate", src, "--data", data, "-o", root / "auto.onnx").stderr
+        assert warning in run(args.binary, "calibrate", src, "--data", mixed, "-o", root / "auto.onnx").stderr
         # Every weight setting must run in ORT; asymmetric per-channel weights once did not.
         for name, flags in [("per_channel_only", ["--per-channel"]), ("no_weight_flags", []),
                             ("per_tensor", ["--per-tensor"]), ("per_tensor_symmetric", ["--per-tensor", "--symmetric"])]:
@@ -223,7 +254,8 @@ def main():
             scales = next(t for t in onnx.load(root / f"{name}.onnx").graph.initializer if t.name == "first.weight_scale")
             assert numpy_helper.to_array(scales).size == 1, name
         signed = root / "signed.onnx"
-        run(args.binary, "calibrate", src, "--data", data, "-o", signed, "--per-channel", "--symmetric", "--activation-type", "int8")
+        output = run(args.binary, "calibrate", src, "--data", data, "-o", signed, "--per-channel", "--symmetric", "--activation-type", "int8").stdout
+        check_automatic_choice(output, src, signed, calibration)
         for path, expected in [(default, TensorProto.UINT8), (signed, TensorProto.INT8)]:
             check_accuracy(src, path, held_out)
             graph = onnx.load(path).graph
@@ -238,7 +270,8 @@ def main():
         for name, flags, remaining in [("bn_merged", [], 0), ("bn_kept", ["--no-fold-batch-norm"], 2),
                                        ("bn_per_tensor", ["--per-tensor"], 2)]:
             path = root / f"{name}.onnx"
-            run(args.binary, "calibrate", bn_src, "--data", data, "-o", path, "--symmetric", *flags)
+            output = run(args.binary, "calibrate", bn_src, "--data", data, "-o", path, "--symmetric", *flags).stdout
+            check_automatic_choice(output, bn_src, path, calibration)
             operators = [n.op_type for n in onnx.load(path).graph.node]
             assert operators.count("BatchNormalization") == remaining and operators.count("Dropout") == 1, (name, operators)
             check_accuracy(bn_src, path, held_out)
@@ -261,7 +294,9 @@ def main():
                                              ("relu_signed", relu_src, ["--activation-type", "int8"], 2),
                                              ("relu_per_tensor", relu_src, ["--per-tensor"], 2), ("relu_pool_kept", pool_src, [], 1)]:
             path = root / f"{name}.onnx"
-            run(args.binary, "calibrate", source, "--data", data, "-o", path, *flags)
+            output = run(args.binary, "calibrate", source, "--data", data, "-o", path, *flags).stdout
+            if "--method" not in flags:
+                check_automatic_choice(output, source, path, calibration)
             check_accuracy(source, path, held_out)
             check_removed_relus(source, path, held_out, removed)
             assert json.loads(run(args.binary, "validate", source, path, "--format", "json").stdout)["validation_passed"]
@@ -286,8 +321,12 @@ def main():
         if args.python_api:
             print("[check] Python Conv calibration", flush=True)
             import quantize_rs
-            quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True)
-            assert dst.read_bytes() == (root / "percentile_99.99.onnx").read_bytes()
+            report = quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), per_channel=True, symmetric=True)
+            assert dst.read_bytes() == default.read_bytes()
+            assert report.method == chosen and {m: round(e, 4) for m, e in report.output_errors.items()} == errors, report
+            report = quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), method="minmax")
+            assert dst.read_bytes() == (root / "minmax.onnx").read_bytes()
+            assert (report.method, report.output_errors) == ("minmax", {}), report
             for per_channel, expected in [({}, "no_weight_flags"), ({"per_channel": False}, "per_tensor")]:
                 quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), **per_channel)
                 assert dst.read_bytes() == (root / f"{expected}.onnx").read_bytes(), expected

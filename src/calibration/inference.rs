@@ -309,14 +309,28 @@ impl ActivationEstimator {
 // Helpers
 // ===========================================================================
 
-/// Load a model for inference, working around operator forms tract 0.21 rejects.
-fn load_tract_model(path: &str) -> TractResult<InferenceModel> {
-    let framework = tract_onnx::onnx();
-    let mut proto = framework.proto_model_for_path(path)?;
-    bypass_inference_dropout(&mut proto);
-    // The rest matches `model_for_path`. The directory resolves external tensor files.
+/// Load a model for inference from a file.
+pub(super) fn load_tract_model(path: &str) -> TractResult<InferenceModel> {
+    let proto = tract_onnx::onnx().proto_model_for_path(path)?;
+    // The directory resolves external tensor files.
     let directory = std::path::Path::new(path).parent().and_then(|p| p.to_str());
-    let parsed = framework.parse(&proto, directory)?;
+    prepare_tract_model(proto, directory)
+}
+
+/// Load a model for inference from its encoded bytes. Frees them early, as they can be large.
+pub(super) fn decode_tract_model(bytes: Vec<u8>) -> TractResult<InferenceModel> {
+    let proto = tract_onnx::onnx().proto_model_for_read(&mut &bytes[..])?;
+    drop(bytes);
+    prepare_tract_model(proto, None)
+}
+
+/// Like tract's `model_for_path`, but works around operator forms tract 0.21 rejects.
+fn prepare_tract_model(
+    mut proto: pb::ModelProto,
+    directory: Option<&str>,
+) -> TractResult<InferenceModel> {
+    bypass_inference_dropout(&mut proto);
+    let parsed = tract_onnx::onnx().parse(&proto, directory)?;
     if let Some(name) = parsed.unresolved_inputs.first() {
         tract_core::internal::bail!("could not resolve input '{name}'");
     }

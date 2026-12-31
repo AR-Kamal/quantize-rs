@@ -4,8 +4,11 @@ Static Conv calibration measured on three pretrained ImageNet CNNs. It works wel
 ResNet-18 and loses a lot of accuracy on MobileNetV2 with `minmax`. v0.10.0 could not
 calibrate the converted SqueezeNet graph; this now works. The results led to new defaults: the
 `percentile:99.99` method, UINT8 activations and merging BatchNormalization. Later,
-[removing ReLU nodes](#removing-relu) recovered most of the MobileNetV2 loss. The results are bounded
-to one CPU and runtime and are not general accuracy or speed claims.
+[removing ReLU nodes](#removing-relu) recovered most of the MobileNetV2 loss, and calibration now
+[chooses the method itself](#choosing-the-method-automatically). That section also lists 16 more
+models, two of which do not survive calibration unless
+[some layers stay in FP32](#keeping-sensitive-layers-in-fp32). The results are bounded to one CPU
+and runtime and are not general accuracy or speed claims.
 
 ## Method comparison
 
@@ -101,7 +104,7 @@ their intervals. The default was changed for the speed.
 ## Removing ReLU
 
 [Full record](results/vision-relu-cpu.json): all three models as converted, on the same 2,625
-images, calibrated with the default settings by 0.11.0 and by the version after 0.11.1. The newer
+images, calibrated with `percentile:99.99` by 0.11.0 and by the version after 0.11.1. The newer
 one [replaces ReLU nodes by quantization](../CALIBRATION.md#relu-and-relu6) and lets operators
 such as Add read the quantized value of a shared activation. Calibration is the same in 0.11.0
 and 0.11.1.
@@ -127,9 +130,91 @@ Further tests, not part of the record:
   to 3.2 times the FP32 speed.
 - **With four threads,** MobileNetV2 ran 2.2 times as fast as FP32, against 0.9 times with 0.11.0.
   These timings vary by about 10% between runs.
-- **`minmax` stays closer to FP32.** On MobileNetV2 (FP32 78.21%) it reached 74.65%
-  instead of 67.18%. On SqueezeNet it now matches FP32 (59.66%); with 0.11.0 it was 1.18 points
+- **`minmax` stays closer to FP32.** On MobileNetV2 (FP32 78.21%) it reached 74.78%
+  instead of 67.16%. On SqueezeNet it now matches FP32 (59.66%); with 0.11.0 it was 1.22 points
   above it.
+
+## Choosing the method automatically
+
+[Full record](results/vision-auto-cpu.json): all three models as converted, on the same 2,625
+images. Without a method, the version after 0.11.1
+[compares three](../CALIBRATION.md#choosing-a-method) on 32 of the 100 calibration samples and
+uses the one with the smallest output error. The column "Automatic" is that result:
+
+| Model | FP32 | 0.11.0 | `minmax` | `percentile:99.999` | `percentile:99.99` | Automatic | Automatic minus FP32, top-1 points |
+|-------|------|------|------|------|------|------|------|
+| ResNet-18 | 75.31%, 32.9 ms | 75.24%, 13.7 ms | 75.43% | 75.50% | 75.16% | **75.50%, 12.4 ms** (`percentile:99.999`) | +0.19 [-0.31, +0.69] |
+| MobileNetV2 | 78.21%, 9.6 ms | 76.00%, 8.8 ms | 74.78% | 76.91% | 77.37% | **77.37%, 5.3 ms** (`percentile:99.99`) | -0.84 [-1.70, +0.02] |
+| SqueezeNet | 59.66%, 7.1 ms | 58.55%, 4.8 ms | 59.66% | 59.16% | 58.55% | **59.16%, 4.6 ms** (`percentile:99.999`) | -0.50 [-1.07, +0.08] |
+
+Sixteen pretrained torchvision models were measured on the same images, but are not part of the
+record. V1 and V2 are two sets of trained weights for the same architecture. "Change" is
+percentage points of top-1 against FP32; the automatic choice has a 95% interval. The output
+error is the one that calibration reports.
+
+| Model | FP32 | `percentile:99.99` | Automatic | Method chosen | Output error |
+|-------|------|------|------|------|------|
+| SqueezeNet 1.1 | 64.69% | -0.57 | +0.27 [-0.33, +0.87] | `minmax` | 2% |
+| ResNet-18 | 78.59% | -0.34 | +0.08 [-0.33, +0.49] | `percentile:99.999` | 5% |
+| ResNet-50 (V1) | 85.49% | +0.04 | +0.19 [-0.20, +0.58] | `percentile:99.999` | 5% |
+| RegNetY-400MF (V1) | 81.56% | -0.27 | +0.00 [-0.52, +0.52] | `percentile:99.999` | 7% |
+| GoogLeNet | 76.23% | -0.08 | +0.04 [-0.54, +0.61] | `minmax` | 7% |
+| DenseNet-121 | 79.81% | -0.69 | -0.69 [-1.34, -0.04] | `percentile:99.99` | 11% |
+| ResNet-50 (V2) | 86.67% | -0.53 | -0.23 [-0.66, +0.21] | `percentile:99.999` | 12% |
+| MNASNet 1.0 | 83.01% | +0.00 | +0.00 [-0.75, +0.75] | `percentile:99.99` | 12% |
+| MobileNetV2 (V1) | 79.58% | -0.91 | -0.91 [-1.55, -0.28] | `percentile:99.99` | 12% |
+| MobileNetV2 (V2) | 75.81% | -0.61 | -0.61 [-1.22, -0.00] | `percentile:99.999` | 13% |
+| ShuffleNetV2 1.0x | 79.31% | -1.79 | -1.10 [-1.82, -0.39] | `percentile:99.999` | 14% |
+| RegNetY-400MF (V2) | 81.49% | +0.30 | +0.50 [-0.10, +1.09] | `percentile:99.999` | 15% |
+| MobileNetV3-Large (V1) | 87.96% | -1.45 | -1.45 [-2.40, -0.50] | `percentile:99.99` | 20% |
+| MobileNetV3-Large (V2) | 80.99% | -4.46 | -4.46 [-5.51, -3.41] | `percentile:99.99` | 46% |
+| MobileNetV3-Small | 77.90% | -65.94 | -65.94 [-67.78, -64.10] | `percentile:99.99` | 79% |
+| EfficientNet-B0 | 86.36% | -26.10 | -26.10 [-27.96, -24.23] | `percentile:99.99` | 87% |
+
+- **The output error shows which models work.** Of all 19 models, 16 had an output error of up to
+  20% and lost at most 1.5 points. The others lost 4.5 points (46%), 66 points (79%) and 26 points
+  (87%). Counting every method and the variants below, 50 of the 51 cases under 30% lost less than
+  2 points, and all 10 cases above it lost more than 3. The exception lost 4.4 points at 24%.
+- **No method was always best**, but one of the three was for every model that works. Clipping
+  more (`percentile:99.95` or `percentile:99.9`, tested on images 500 to 1,299) only reduced the
+  damage on EfficientNet-B0 and MobileNetV3-Small, which stayed unusable.
+- **The choice holds for new images.** On the 2,625 images, the method chosen from 32
+  calibration samples had 0.1% more output error than the best of the three on average, and at
+  most 1.6% more. Always using one method had 29% (`minmax`), 7% (`percentile:99.999`) or 19%
+  (`percentile:99.99`) more.
+- **The average gain in accuracy is small.** Over all 19 models it was 0.21 points
+  better than the fixed `percentile:99.99` of 0.11 (95% interval 0.09 to 0.33), never worse and at
+  most 0.8 points better. On the 17 models that work, always using `percentile:99.999` would have
+  been just as good. On the other two it lost 7 and 10 points more.
+- **tract predicts ONNX Runtime well.** Calibration measures the output error with tract. On
+  the 19 models, its errors were typically within 2% of those measured with ONNX Runtime, and at
+  most 8% away. Both choose the same method for 18 models; for MobileNetV2 (V2), two methods are
+  tied.
+- **`minmax` can be faster.** SqueezeNet took 3.5 ms with `minmax` and 4.6 ms with the chosen
+  method, ResNet-18 11.3 ms and 12.4 ms. With `minmax`, a MaxPool has the same range before and
+  after it, and ONNX Runtime then runs it on integers. The automatic choice ignores speed.
+- **Ties matter for MobileNetV2.** Its scores are quantized, and in about 3% of the images several
+  classes share the top score. The record then counts an arbitrary one. Counting them in equal
+  parts changes the three methods by at most 0.2 points (automatic: -0.85 instead of -0.84).
+
+## Keeping sensitive layers in FP32
+
+The four models with the highest output errors, in three variants on the same 2,625 images. Each
+cell shows the change in top-1 points and the speed with one thread, both against FP32:
+
+| Model | Everything calibrated | Sensitive layers in FP32 | Weights only, per channel |
+|-------|------|------|------|
+| EfficientNet-B0 | -26.10, 1.03x | **-1.30, 1.20x** | -0.04, 0.55x |
+| MobileNetV3-Small | -65.94, 0.89x | **-1.71, 1.15x** | +0.53, 0.39x |
+| MobileNetV3-Large (V2) | -4.46, 1.21x | **-0.38, 1.29x** | -0.72, 0.47x |
+| MobileNetV3-Large (V1) | -1.45, 1.21x | **+0.38, 1.27x** | +0.61, 0.46x |
+
+The sensitive layers are the first Conv, every depthwise Conv and the Conv layers of the
+squeeze-and-excitation blocks: 49 of 81 Conv layers in EfficientNet-B0, 30 of 52 in
+MobileNetV3-Small and 32 of 62 in MobileNetV3-Large. This group was chosen by its output error on
+the calibration samples of MobileNetV3-Small, not by accuracy. The guide shows
+[how to exclude it](../CALIBRATION.md#if-the-output-error-is-high). These numbers are not part of
+the record.
 
 ## Findings
 
@@ -163,8 +248,9 @@ Further tests, not part of the record:
 - Data: [Imagenette 320px](https://github.com/fastai/imagenette), pinned by SHA-256.
   Calibration samples come from its train split. Accuracy uses val images 500 to 2,499 of
   a seeded shuffle; the first 500 were used to explore methods and are excluded here. The
-  confirmation uses images 2,500 to 3,924. The activation comparison overlaps both, but
-  only images 500 to 1,299 were used to explore it, and those are excluded.
+  confirmation uses images 2,500 to 3,924. The later sections use images 1,300 to 3,924, which
+  overlap both, but only images 500 to 1,299 were used to explore those changes, and to decide
+  which methods are compared and on how many samples.
 - Predictions are scored over all 1,000 classes, but only ten classes are present. Just 68
   of the 2,000 images come from the original ImageNet validation set; the others are ImageNet
   training images, which the models may have seen. Absolute accuracy is therefore not
@@ -181,18 +267,24 @@ cargo build --locked --release --bin quantize-rs
 python eval/vision_evaluation.py --download --binary target/release/quantize-rs \
   --methods minmax+int8+unmerged percentile:99.99+int8+unmerged mse+int8+unmerged --first-image 500 --images 2000
 python eval/vision_evaluation.py --binary target/release/quantize-rs \
-  --methods default+int8+unmerged minmax+int8+unmerged percentile:99.9+int8+unmerged \
+  --methods percentile:99.99+int8+unmerged minmax+int8+unmerged percentile:99.9+int8+unmerged \
   --first-image 2500 --images 1425 --latency-runs 50
 python eval/vision_evaluation.py --binary target/release/quantize-rs \
-  --methods default+unmerged default+int8+unmerged --first-image 1300 --images 2625
+  --methods percentile:99.99+unmerged percentile:99.99+int8+unmerged --first-image 1300 --images 2625
 python eval/vision_evaluation.py --binary target/release/quantize-rs \
-  --models resnet18 mobilenetv2 --skip-folded --methods default default+unmerged \
+  --models resnet18 mobilenetv2 --skip-folded --methods percentile:99.99 percentile:99.99+unmerged \
   --first-image 1300 --images 2625
 python eval/vision_evaluation.py --binary target/release/quantize-rs \
-  --skip-folded --methods default default+pertensor --first-image 1300 --images 2625
+  --skip-folded --methods percentile:99.99 percentile:99.99+pertensor --first-image 1300 --images 2625
 python eval/vision_evaluation.py --binary target/release/quantize-rs --baseline path/to/quantize-rs-0.11.0 \
-  --skip-folded --methods default default+baseline --first-image 1300 --images 2625
+  --skip-folded --methods percentile:99.99 default+baseline --first-image 1300 --images 2625
+python eval/vision_evaluation.py --binary target/release/quantize-rs --baseline path/to/quantize-rs-0.11.0 \
+  --skip-folded --methods default+baseline default minmax percentile:99.999 percentile:99.99 \
+  --first-image 1300 --images 2625
 ```
+
+`default` in the records means `percentile:99.99`, except in the last one, where the method was
+chosen automatically.
 
 The dataset download is 342 MB and the runs took 7 to 15 minutes each on the recorded machine. This is
 a manual evaluation; CI does not run it and it does not enforce an accuracy gate.
