@@ -116,7 +116,8 @@ because the quantization does the same. Other operators remain floating point.
 Returns a `CalibrationReport`. `method` is the method of the saved model. With `auto`,
 `output_errors` holds the difference between the outputs of the quantized and the FP32 model
 for each compared method (0.05 is 5%); the smallest one is used, with a warning if even that one
-is above 30%. For any other `method`, it is empty. See
+is above 30%. A method that made the model fail is missing. For any other `method`, or if the
+outputs could not be compared, it is empty. See
 [choosing a method](https://github.com/AR-Kamal/quantize-rs/blob/master/CALIBRATION.md#choosing-a-method).
 
 Requires one FP32 NCHW model input with batch size 1 or an open batch size. Other input

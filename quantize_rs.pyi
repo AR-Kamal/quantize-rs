@@ -29,8 +29,11 @@ class CalibrationReport:
     output_errors: dict[str, float]
     """Relative difference to the FP32 outputs (0.05 is 5%) of each compared method.
 
-    Empty when a method was given, because nothing is compared then.
+    Empty when a method was given or the outputs could not be compared. A method that made the
+    model fail is missing.
     """
+
+    def __init__(self, method: str, output_errors: dict[str, float]) -> None: ...
 
 def quantize(
     input_path: str,

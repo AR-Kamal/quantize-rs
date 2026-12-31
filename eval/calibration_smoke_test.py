@@ -7,6 +7,7 @@ latency benchmark. Calibration and held-out samples share the same distribution.
 """
 import argparse
 from contextlib import nullcontext
+import pickle
 import platform
 import json
 import re
@@ -166,19 +167,87 @@ def build_threshold_model(path):
     onnx.save(model, path)
 
 
+def build_softmax_model(path):
+    """Conv -> Softmax over the channels -> Conv."""
+    rng = np.random.default_rng(81)
+    tensors = [numpy_helper.from_array(rng.normal(0, 1, (4, 3, 1, 1)).astype(np.float32), "w0"),
+               numpy_helper.from_array(rng.normal(0, 1, (2, 4, 1, 1)).astype(np.float32), "w1")]
+    nodes = [helper.make_node("Conv", ["X", "w0"], ["c"], kernel_shape=[1, 1]), helper.make_node("Softmax", ["c"], ["p"], axis=1),
+             helper.make_node("Conv", ["p", "w1"], ["Y"], kernel_shape=[1, 1])]
+    save_image_model(path, nodes, tensors, [1, 2, 8, 8])
+
+
+def build_clipped_input_model(path):
+    """The first operator limits the model input to the range from 0 to 1."""
+    rng = np.random.default_rng(82)
+    tensors = [numpy_helper.from_array(rng.normal(0, 0.5, (4, 3, 3, 3)).astype(np.float32), "w0"),
+               numpy_helper.from_array(rng.normal(0, 0.5, (2, 4, 1, 1)).astype(np.float32), "w1"),
+               numpy_helper.from_array(np.float32(0), "zero"), numpy_helper.from_array(np.float32(1), "one")]
+    nodes = [helper.make_node("Clip", ["X", "zero", "one"], ["x"]), helper.make_node("Conv", ["x", "w0"], ["c"], kernel_shape=[3, 3], pads=[1] * 4),
+             helper.make_node("Relu", ["c"], ["r"]), helper.make_node("Conv", ["r", "w1"], ["Y"], kernel_shape=[1, 1])]
+    save_image_model(path, nodes, tensors, [1, 2, 8, 8])
+
+
+def build_limits_model(path):
+    """Two ReLUs in a row after a sum, and a LeakyReLU whose result is limited to the range from -1 to 1."""
+    rng = np.random.default_rng(93)  # After the Clip, the highest integer stands for 1.001, slightly more than the limit.
+    tensors = [numpy_helper.from_array(rng.normal(0, 0.5, shape).astype(np.float32), f"w{i}")
+               for i, shape in enumerate([(4, 3, 1, 1), (4, 3, 1, 1), (4, 4, 1, 1), (2, 4, 1, 1)])]
+    tensors += [numpy_helper.from_array(np.float32(-1), "low"), numpy_helper.from_array(np.float32(1), "high")]
+    conv = lambda source, weight, output: helper.make_node("Conv", [source, weight], [output], kernel_shape=[1, 1])
+    nodes = [conv("X", "w0", "a"), conv("X", "w1", "b"), helper.make_node("Add", ["a", "b"], ["s"]), helper.make_node("Relu", ["s"], ["r"]),
+             helper.make_node("Relu", ["r"], ["q"]), conv("q", "w2", "c"), helper.make_node("LeakyRelu", ["c"], ["l"], alpha=0.1),
+             helper.make_node("Clip", ["l", "low", "high"], ["z"]), conv("z", "w3", "Y")]
+    save_image_model(path, nodes, tensors, [1, 2, 8, 8])
+
+
+def build_denoiser_model(path):
+    """Two Conv nodes estimate the noise, and the last node subtracts it from the model input."""
+    rng = np.random.default_rng(83)
+    tensors = [numpy_helper.from_array(rng.normal(0, 0.3, (4, 3, 3, 3)).astype(np.float32), "w0"),
+               numpy_helper.from_array(rng.normal(0, 0.02, (3, 4, 3, 3)).astype(np.float32), "w1")]
+    nodes = [helper.make_node("Conv", ["X", "w0"], ["c"], kernel_shape=[3, 3], pads=[1] * 4), helper.make_node("Relu", ["c"], ["r"]),
+             helper.make_node("Conv", ["r", "w1"], ["noise"], kernel_shape=[3, 3], pads=[1] * 4), helper.make_node("Sub", ["X", "noise"], ["Y"])]
+    save_image_model(path, nodes, tensors, [1, 3, 8, 8])
+
+
+def build_average_pool_model(path, opset=19):
+    """The last windows of the AveragePool end outside the image. On integers, ONNX Runtime gets them wrong with count_include_pad."""
+    rng = np.random.default_rng(84)
+    tensors = [numpy_helper.from_array(rng.normal(0, 0.5, (4, 3, 1, 1)).astype(np.float32), "w0"),
+               numpy_helper.from_array(rng.normal(0, 0.5, (2, 4, 1, 1)).astype(np.float32), "w1")]
+    nodes = [helper.make_node("Conv", ["X", "w0"], ["c"], kernel_shape=[1, 1]),
+             helper.make_node("AveragePool", ["c"], ["p"], kernel_shape=[3, 3], strides=[3, 3], ceil_mode=1, count_include_pad=1),
+             helper.make_node("Conv", ["p", "w1"], ["Y"], kernel_shape=[1, 1])]
+    save_image_model(path, nodes, tensors, [1, 2, 3, 3], opset)
+
+
+def save_image_model(path, nodes, tensors, output, opset=13):
+    graph = helper.make_graph(nodes, path.stem, [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 3, 8, 8])],
+                              [helper.make_tensor_value_info("Y", TensorProto.FLOAT, output)], tensors)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    model.ir_version = 8
+    onnx.checker.check_model(model, full_check=True)
+    onnx.save(model, path)
+
+
 def build_resampling_model(path, opset):
     """Conv nodes behind operators that calibration has to compute like ONNX Runtime. Returns the tensors they read."""
     rng = np.random.default_rng(79)
     tensors = [numpy_helper.from_array(rng.normal(0, 0.5, shape).astype(np.float32), name) for name, shape in [("w0", (4, 3, 3, 3)), ("w1", (2, 4, 1, 1))]]
+    positions = np.stack([rng.integers(0, size, (1, 4, 5, 5)) for size in (1, 4, 8, 8)], axis=-1)
     tensors += [numpy_helper.from_array(np.float32([1, 1, 2, 2]), "factors"), numpy_helper.from_array(np.int64([1, 4, 13, 3]), "sizes"),
-                numpy_helper.from_array(np.float32([]), "empty")]
+                numpy_helper.from_array(np.float32([1, 1, 0.5, 0.5]), "halves"), numpy_helper.from_array(np.float32([]), "empty"),
+                numpy_helper.from_array(np.int64([0, 0, 1, 1, 0, 0, 1, 1]), "pads"), numpy_helper.from_array(positions, "positions")]
     linear = [("half_pixel", ["", "factors"]), ("half_pixel", ["", "", "sizes"]), ("pytorch_half_pixel", ["", "", "sizes"]),
               ("align_corners", ["", "", "sizes"]), ("asymmetric", ["", "factors"])]
     nodes = [helper.make_node("Resize", ["c0", *inputs], [f"r{i}"], mode="linear", coordinate_transformation_mode=mode)
              for i, (mode, inputs) in enumerate(linear)]
     # PyTorch wrote empty tensors for the inputs that it does not use.
     nodes += [helper.make_node("Resize", ["c0", "empty", "empty", "sizes"], ["r5"], mode="nearest", coordinate_transformation_mode="asymmetric", nearest_mode="floor"),
-              helper.make_node("AveragePool", ["c0"], ["r6"], kernel_shape=[3, 3], strides=[3, 3], ceil_mode=1, count_include_pad=1)]
+              helper.make_node("AveragePool", ["c0"], ["r6"], kernel_shape=[3, 3], strides=[3, 3], ceil_mode=1, count_include_pad=1),
+              helper.make_node("Resize", ["c0", "", "halves"], ["r7"], mode="nearest", coordinate_transformation_mode="asymmetric", nearest_mode="ceil"),
+              helper.make_node("Pad", ["c0", "pads", ""], ["r8"]), helper.make_node("GatherND", ["c0", "positions"], ["r9"])]
     names = [n.output[0] for n in nodes]
     nodes = [helper.make_node("Conv", ["X", "w0"], ["c0"], kernel_shape=[3, 3], pads=[1] * 4), *nodes,
              *(helper.make_node("Conv", [name, "w1"], [f"y_{name}"], name=f"after_{name}", kernel_shape=[1, 1]) for name in names)]
@@ -194,6 +263,10 @@ def check_ranges(src, dst, tensors, samples):
     """With minmax, each Conv input must have the range that ONNX Runtime finds."""
     source, graph = onnx.load(src), onnx.load(dst).graph
     source.graph.output.extend(onnx.ValueInfoProto(name=name) for name in tensors)
+    for node in source.graph.node:
+        # Up to opset 18, ONNX Runtime 1.24 also counts pixels outside the image. PyTorch and newer versions do not.
+        if node.op_type == "AveragePool" and source.opset_import[0].version < 19:
+            node.attribute.remove(next(a for a in node.attribute if a.name == "count_include_pad"))
     reference = ort.InferenceSession(source.SerializeToString(), providers=["CPUExecutionProvider"])
     values = [reference.run(tensors, {"X": s[None]}) for s in samples]
     scales = {n.output[0]: numpy_helper.to_array(next(t for t in graph.initializer if t.name == n.input[1])) for n in graph.node if n.op_type == "DequantizeLinear"}
@@ -265,7 +338,7 @@ def with_integer_biases(path):
     return model.SerializeToString()
 
 
-def check_accuracy(src, dst, samples):
+def check_accuracy(src, dst, samples, parity=True):
     onnx.checker.check_model(str(dst))
     ref = ort.InferenceSession(str(src), providers=["CPUExecutionProvider"])
     options = cpu_session_options()
@@ -295,7 +368,8 @@ def check_accuracy(src, dst, samples):
             np.savez(dst.with_suffix(".failure.npz"), input=sample[None], expected=expected,
                      unoptimized=a, optimized=b)
         assert all(error < 0.05 for error in errors.values()), f"{context}: relative RMSE {errors}, limit=0.05"
-        np.testing.assert_allclose(exact.run(None, inputs)[0], b, atol=1e-5, rtol=1e-4, err_msg=context)
+        if parity:
+            np.testing.assert_allclose(exact.run(None, inputs)[0], b, atol=1e-5, rtol=1e-4, err_msg=context)
 
 
 def output_error(src, dst, samples):
@@ -456,8 +530,10 @@ def main():
                 output = run(args.binary, "calibrate", source, "--data", data, "-o", path).stdout
                 check_automatic_choice(output, source, path, calibration)
                 check_accuracy(source, path, held_out)
-                assert json.loads(run(args.binary, "validate", source, path, "--format", "json").stdout)["validation_passed"], path.name
-                assert json.loads(run(args.binary, "benchmark", source, path, "--format", "json").stdout)["structure_preserved"], path.name
+                for command, passed in [("validate", "validation_passed"), ("benchmark", "structure_preserved")]:
+                    report = json.loads(run(args.binary, command, source, path, "--format", "json").stdout)
+                    # Weights that are listed as inputs do not count.
+                    assert report[passed] and report["original_inputs"] == report["quantized_inputs"] == 1, (path.name, report)
                 before, model = onnx.load(source).graph, onnx.load(path)
                 graph = model.graph
                 assert model.opset_import[0].version == max(opset, 13), path.name
@@ -491,8 +567,37 @@ def main():
             inputs = {"X": sample[None], "threshold": np.float32([1.5])}
             expected, actual = original.run(None, inputs)[0], quantized.run(None, inputs)[0]
             assert np.linalg.norm(actual - expected) < 0.05 * np.linalg.norm(expected), path.name
-        print("[check] ranges behind Resize and AveragePool", flush=True)
-        for opset in (17, 19):  # ONNX Runtime averages windows at the border differently from 19 on.
+        # A file that lost the stored value needs another input than the original, and validate must notice.
+        lost, broken = onnx.load(path), root / "threshold_lost.onnx"
+        lost.graph.initializer.remove(next(t for t in lost.graph.initializer if t.name == "threshold"))
+        onnx.save(lost, broken)
+        for model, complete in [(path, True), (broken, False)]:
+            report = run(args.binary, "validate", source, model, "--format", "json", ok=complete).stdout
+            assert json.loads(report)["validation_passed"] == complete, model.name
+        print("[check] Softmax, AveragePool, limited values and a model input with two readers", flush=True)
+        for build in (build_softmax_model, build_average_pool_model, build_clipped_input_model, build_limits_model, build_denoiser_model):
+            source = root / f"{build.__name__[6:]}.onnx"
+            path = source.with_stem(source.stem + "_int8")
+            build(source)
+            result = run(args.binary, "calibrate", source, "--data", data, "-o", path)
+            check_automatic_choice(result.stdout, source, path, calibration)
+            # tract was not tested with opset 19. One warning is enough, although several methods are compared.
+            assert result.stderr.count("only tested up to opset") == (build is build_average_pool_model), result.stderr
+            # Values above the calibrated range may change the noise estimate, but not the image itself.
+            samples = held_out * (1.5 if build is build_denoiser_model else 1)
+            # The integer Softmax of ONNX Runtime rounds differently than the FP32 one.
+            check_accuracy(source, path, samples, parity=build is not build_softmax_model)
+            assert json.loads(run(args.binary, "validate", source, path, "--format", "json").stdout)["validation_passed"], path.name
+            assert json.loads(run(args.binary, "benchmark", source, path, "--format", "json").stdout)["structure_preserved"], path.name
+            operators = {n.op_type for n in onnx.load(path.with_suffix(".optimized.onnx")).graph.node}
+            assert not {"Conv", "Softmax", "Clip", "Relu"} & operators, (path.name, operators)
+        # From opset 19 on, ONNX Runtime 1.22 and newer ignore pixels outside the image in FP32. Older opsets must give the same result.
+        source, path = root / "average_pool_17.onnx", root / "average_pool_17_int8.onnx"
+        build_average_pool_model(source, opset=17)
+        run(args.binary, "calibrate", source, "--data", data, "-o", path)
+        check_accuracy(root / "average_pool_model.onnx", path, held_out)
+        print("[check] ranges behind operators that tract computes differently", flush=True)
+        for opset in (17, 19):
             source, path = root / f"resampling_{opset}.onnx", root / f"resampling_{opset}_int8.onnx"
             tensors = build_resampling_model(source, opset)
             run(args.binary, "calibrate", source, "--data", data, "-o", path, "--method", "minmax")
@@ -516,6 +621,10 @@ def main():
             assert report.method == chosen and report.output_errors.keys() == errors.keys(), report
             # The CLI rounds to hundredths of a percent.
             assert all(abs(report.output_errors[m] - error) < 0.000051 for m, error in errors.items()), (report, errors)
+            # Another process can return the report.
+            for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+                copy = pickle.loads(pickle.dumps(report, protocol))
+                assert (type(copy), copy.method, copy.output_errors) == (type(report), report.method, report.output_errors), copy
             report = quantize_rs.quantize_with_calibration(str(src), str(dst), calibration_data=str(data), method="minmax")
             assert dst.read_bytes() == (root / "minmax.onnx").read_bytes()
             assert (report.method, report.output_errors) == ("minmax", {}), report

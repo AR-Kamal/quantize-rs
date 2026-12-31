@@ -50,11 +50,11 @@ class Case:
     """
 
     def __init__(self, label, opset, nodes, inits=None, outputs=("Y",), refused_from=None,
-                 refusal="cannot raise the opset", infer=False, declare_mask=False, ir=None):
+                 refusal="cannot raise the opset", infer=False, declare_mask=False, ir=None, listed=False):
         self.label, self.opset, self.nodes = f"{label} (opset {opset})", opset, nodes
         self.inits, self.outputs = inits or {}, outputs
         self.refused_from, self.refusal = refused_from, refusal
-        self.infer, self.declare_mask, self.ir = infer, declare_mask, ir
+        self.infer, self.declare_mask, self.ir, self.listed = infer, declare_mask, ir, listed
 
     def build(self):
         channels = SHAPE[1]
@@ -65,7 +65,7 @@ class Case:
         inits += [numpy_helper.from_array(v, k) for k, v in self.inits.items()]
         inputs = [helper.make_tensor_value_info("X", F, SHAPE)]
         ir = self.ir or (8 if self.opset <= 18 else 9)
-        if ir < 4:  # Initializers also had to be graph inputs.
+        if ir < 4 or self.listed:  # Initializers also had to be graph inputs. Since then, they may be.
             inputs += [helper.make_tensor_value_info(t.name, t.data_type, t.dims) for t in inits]
         graph = helper.make_graph(
             [helper.make_node("Conv", ["X", "W"], ["C"]), *self.nodes], "opset_upgrade", inputs,
@@ -144,6 +144,14 @@ def cases():
         add(f"Upsample {mode}, computed scales", 9,
             [node("Identity", ["s"], ["t"]), node("Upsample", ["C", "t"], mode=mode)], {"s": floats(1, 1, 2, 1.5)})
     add("Upsample default", 9, [node("Upsample", ["C", "s"])], {"s": floats(1, 1, 3, 2)})
+    # The way PyTorch wrote `interpolate(size=...)`: opset 11 and 12 require roi and scales.
+    empty = {"roi": floats(), "none": floats(), "size": ints(*SHAPE[:2], 9, 4)}
+    for opset in [11, 12]:
+        for listed in [False, True]:
+            add(f"Resize to a size, weights listed as inputs: {listed}", opset, [node("Resize", ["C", "roi", "none", "size"], mode="linear")], empty, listed=listed)
+        constants = [node("Constant", [], [name], value=numpy_helper.from_array(floats())) for name in ("roi", "none")]
+        add("Resize to a size, Constant nodes", opset, [*constants, node("Resize", ["C", "roi", "none", "size"], mode="linear")], {"size": empty["size"]})
+        add("Resize with scales", opset, [node("Resize", ["C", "roi", "s"], mode="linear")], {"roi": floats(), "s": floats(1, 1, 2, 1.5)}, listed=True)
 
     # Before opset 13 these flattened all dimensions from `axis` on.
     for op in ["Softmax", "LogSoftmax", "Hardmax"]:

@@ -42,7 +42,7 @@ struct ModelInfo {
 
 /// What quantize_with_calibration() chose and measured
 #[cfg(feature = "calibration")]
-#[pyclass]
+#[pyclass(module = "quantize_rs")]
 struct CalibrationReport {
     #[pyo3(get)]
     method: String,
@@ -53,6 +53,21 @@ struct CalibrationReport {
 #[cfg(feature = "calibration")]
 #[pymethods]
 impl CalibrationReport {
+    #[new]
+    fn new(method: String, output_errors: std::collections::BTreeMap<String, f64>) -> Self {
+        Self {
+            method,
+            output_errors,
+        }
+    }
+
+    /// Lets `copy` and `pickle` work, for example to return the report from another process.
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+        let arguments = (slf.getattr("method")?, slf.getattr("output_errors")?);
+        let arguments = arguments.into_pyobject(slf.py())?;
+        Ok((slf.get_type().into_any(), arguments.into_any()))
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "CalibrationReport(method={:?}, output_errors={:?})",

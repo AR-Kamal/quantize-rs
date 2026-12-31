@@ -48,6 +48,7 @@ const ATTRIBUTES_NOW_INPUTS: &[(&str, i64, &str, usize)] = &[
 const REPLACEABLE_DEFAULTS: i64 = 4;
 
 /// Oldest opset that this module can convert.
+#[cfg(feature = "calibration")]
 pub(super) const OLDEST_CONVERTIBLE: i64 = 7;
 
 /// Known dimensions per tensor name; `None` for a dynamic dimension.
@@ -127,6 +128,8 @@ struct Upgrade {
     names: HashSet<String>,
     /// Tensors that are a node input or a graph output.
     used: HashSet<String>,
+    /// Tensors in the current graph that a converted node no longer reads.
+    released: HashSet<String>,
 }
 
 impl Upgrade {
@@ -211,6 +214,7 @@ impl Upgrade {
     }
 
     fn convert(&mut self, graph: &mut GraphProto) {
+        let outer = std::mem::take(&mut self.released);
         let shapes = known_shapes(graph);
         for mut node in std::mem::take(&mut graph.node) {
             for attribute in &mut node.attribute {
@@ -223,6 +227,10 @@ impl Upgrade {
             } else {
                 graph.node.push(node);
             }
+        }
+        let released = std::mem::replace(&mut self.released, outer);
+        if !released.is_empty() {
+            remove_unused(graph, &released);
         }
     }
 
@@ -273,6 +281,15 @@ impl Upgrade {
                 let mode = "coordinate_transformation_mode";
                 let value = string_attribute(mode, "output_half_pixel"); // The default changed.
                 node.attribute.push(value);
+            }
+            // Opset 11 and 12 require roi and scales, so models that give the sizes have empty
+            // tensors there. They may now be omitted, but scales may not be given with sizes.
+            "Resize" if self.crosses(13) && self.old >= 11 => {
+                for input in node.input.iter_mut().skip(1).take(2) {
+                    if constant_tensor(graph, input).is_some_and(|t| t.dims.contains(&0)) {
+                        self.released.insert(std::mem::take(input));
+                    }
+                }
             }
             "Split" if self.crosses(18) && node.input.get(1).is_none_or(|s| s.is_empty()) => {
                 let outputs = node.output.len() as i64;
@@ -385,15 +402,31 @@ impl Upgrade {
     }
 }
 
+/// Remove those of the `tensors` that nothing in the graph reads.
+fn remove_unused(graph: &mut GraphProto, tensors: &HashSet<String>) {
+    let mut names = Upgrade::default();
+    names.collect_names(graph);
+    let unused = |name: &String| tensors.contains(name) && !names.used.contains(name);
+    graph.initializer.retain(|t| !unused(&t.name));
+    graph.input.retain(|v| !unused(&v.name));
+    graph.value_info.retain(|v| !unused(&v.name));
+    let nodes = &mut graph.node;
+    nodes.retain(|n| n.op_type != "Constant" || !n.output.iter().any(unused));
+}
+
 /// FP32 values of an initializer or Constant node in this graph.
 pub(super) fn constant_values(graph: &GraphProto, name: &str) -> Option<Vec<f32>> {
+    decode_scale_tensor(constant_tensor(graph, name)?).ok()
+}
+
+/// An initializer or the value of a Constant node in this graph.
+pub(super) fn constant_tensor<'a>(graph: &'a GraphProto, name: &str) -> Option<&'a TensorProto> {
     let initializer = graph.initializer.iter().find(|t| t.name == name);
-    let tensor = initializer.or_else(|| {
+    initializer.or_else(|| {
         let mut nodes = graph.node.iter().filter(|n| n.op_type == "Constant");
         let node = nodes.find(|n| n.output.iter().any(|o| o == name))?;
         find(node, "value")?.t.as_ref()
-    })?;
-    decode_scale_tensor(tensor).ok()
+    })
 }
 
 /// Whether the dimensions after `axis` are all 1, so flattening them has no effect.
@@ -817,6 +850,46 @@ mod tests {
         assert_eq!(operators(&graph), ["Resize"]);
         assert_eq!(graph.node[0].input, ["x", "", "_quantize_rs_y_scales"]);
         assert_eq!(graph.initializer[0].float_data, [1.0, 2.0]);
+    }
+
+    #[test]
+    fn empty_resize_inputs_are_omitted() {
+        // Opset 11 and 12 require all of them, even if the sizes decide. ONNX Runtime refuses
+        // scales and sizes together unless it knows that one of them is empty.
+        let mut value = float("value", 0.0);
+        value.t = Some(floats("", &[]));
+        let mut roi = node("Constant", &[], vec![value]);
+        roi.output = vec!["roi".to_string()];
+        let resize = node("Resize", &["x", "roi", "none", "sizes"], vec![]);
+        let mut graph = with_node(roi);
+        graph.node.push(resize.clone());
+        graph.initializer = vec![floats("none", &[]), floats("sizes", &[4.0])];
+        graph.input = vec![shape_of("x", &[]), shape_of("none", &[Some(0)])];
+        let raise_newer_ir = |opset: i64, graph: &GraphProto| {
+            let mut model = model(opset, graph.clone());
+            model.ir_version = 8; // Listed weights are not removed anyway.
+            ensure_opset_version(&mut model, opset.max(12) + 1).unwrap();
+            model.graph.unwrap()
+        };
+        for opset in [11, 12] {
+            let graph = raise_newer_ir(opset, &graph);
+            assert_eq!(operators(&graph), ["Resize"]);
+            assert_eq!(graph.node[0].input, ["x", "", "", "sizes"]);
+            assert_eq!(graph.initializer, [floats("sizes", &[4.0])]);
+            assert_eq!(graph.input, [shape_of("x", &[])]);
+        }
+        // Another reader still needs the tensor.
+        graph.node.push(node("Shape", &["none"], vec![]));
+        let shared = raise_newer_ir(11, &graph);
+        assert_eq!(operators(&shared), ["Resize", "Shape"]);
+        assert_eq!(shared.initializer.len(), 2);
+        assert_eq!(shared.input.len(), 2);
+        // Scales that are given stay, and so do models at opset 13.
+        let mut scaled = with_node(node("Resize", &["x", "roi", "scales"], vec![]));
+        scaled.initializer = vec![floats("roi", &[]), floats("scales", &[2.0])];
+        let scaled = raise_newer_ir(11, &scaled);
+        assert_eq!(scaled.node[0].input, ["x", "", "scales"]);
+        assert_eq!(raise_newer_ir(13, &graph).node[1], resize);
     }
 
     #[test]

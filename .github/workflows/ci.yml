@@ -69,6 +69,9 @@ jobs:
       # save's std::fs::rename, Windows path handling, mmap) get linted.
       - name: Clippy (all features, all targets)
         run: cargo clippy --locked --all-features --all-targets -- -D warnings
+      # Code that only a feature uses is a warning without that feature.
+      - name: Clippy (no default features, all targets)
+        run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
 
   fmt:
     runs-on: ubuntu-latest

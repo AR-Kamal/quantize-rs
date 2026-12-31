@@ -170,6 +170,9 @@ def main():
     binaries = {"baseline": args.baseline, "new": args.binary}
     binaries = {name: path.resolve() for name, path in binaries.items() if path}
     args.root.mkdir(parents=True, exist_ok=True)
+    output = args.output or args.root / "report.json"
+    if not output.parent.is_dir():
+        parser.error(f"the folder of --output does not exist: {output.parent}")
     models = prepare(args.models, args.root, args.download)
 
     rows, slow = [], []
@@ -208,7 +211,6 @@ def main():
                               "onnx": onnx.__version__, "onnxruntime": ort.__version__, "numpy": np.__version__,
                               "provider": "CPUExecutionProvider", "session_config": CPU_SESSION_CONFIG},
               "results": rows, "too_slow": slow}
-    output = args.output or args.root / "report.json"
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"\nWrote {output}")
     if slow:

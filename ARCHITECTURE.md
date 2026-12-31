@@ -16,14 +16,16 @@ See [CALIBRATION.md](CALIBRATION.md) for its precise restrictions and migration.
 | `src/onnx_utils/opset.rs` | Raising the opset and converting the operators that changed |
 | `src/onnx_utils/calibrated.rs` | Static Conv eligibility, activation QDQ insertion, collision-free activation names and transactional candidate transform |
 | `src/onnx_utils/batch_norm.rs` | Merging BatchNormalization into per-channel Conv weights before calibration |
-| `src/onnx_utils/relu.rs` | Removing ReLU and ReLU6 nodes that the quantization after them replaces |
+| `src/onnx_utils/readers.rs` | Deciding which operators read the quantized value of a tensor and which its FP32 value |
+| `src/onnx_utils/relu.rs` | Removing ReLU, ReLU6 and Clip nodes that the quantization after them replaces |
 | `src/onnx_utils/replaced.rs` | Telling the nodes that calibration replaced from lost ones, for `validate` and `benchmark` |
 | `src/onnx_utils/matrix_calibrated.rs` | Experimental MatMul/Gemm eligibility, fixed `[1,K]` input validation and calibration planning |
 | `src/onnx_utils/quantization_nodes.rs` | Internal protobuf builders and native INT4 wire packing |
 | `src/calibration/static_quantization.rs` | Public `quantize_static` orchestration, dataset validation and automatic choice of the range method |
 | `src/calibration/output_error.rs` | Difference between the outputs of a quantized model and its FP32 source, measured with tract |
 | `src/calibration/inference.rs` | tract inference, original tensor labels and activation statistics collection |
-| `src/calibration/resize.rs` | Linear `Resize` for tract, computed as in ONNX Runtime |
+| `src/calibration/resize.rs` | Linear and `ceil` nearest `Resize` for tract, computed as in ONNX Runtime |
+| `src/calibration/operators.rs` | Other operators that tract gets wrong: DequantizeLinear before a Softmax, and GatherND |
 | `src/calibration/stats.rs` | Histograms and MinMax/Percentile/Entropy/MSE range optimization |
 | `src/calibration/mod.rs` | FP32 sample datasets, `.npy` and optional safetensors input |
 | `src/config.rs` | YAML/TOML weight-only configurations |
@@ -90,6 +92,8 @@ on the source file still yields the right statistics for every remaining tensor.
 `src/onnx_utils/relu.rs` does the same for a ReLU or ReLU6 whose output is quantized next: the
 node before it takes the ReLU output name. That tensor is only correct again once it is
 quantized from zero upward, so its name is passed to `save_calibrated` in `Activations::rectified`.
+A Clip with other limits can only be removed after the QDQ pairs are in place, because only the
+final range shows whether it changes anything (`remove_redundant_clips`).
 
 In `src/onnx_utils/calibrated.rs`, `pooled_tensors` finds the MaxPool outputs that take over the
 range of the MaxPool input. `Activations::params` looks them up, so the QDQ pairs, the bias scales
@@ -100,9 +104,10 @@ To compare range methods, `encode_simulated` in the same file builds the graph t
 saved, but stores the rounded weights as FP32. tract 0.21 applies the first scale of a
 per-channel DequantizeLinear to every channel, so it cannot run the saved model correctly.
 
-Each selected Conv input receives scalar UINT8 QDQ (INT8 on request). Other operators that read
-the same edge get the quantized value too, except excluded Conv nodes and AveragePool; model
-outputs keep the FP32 value. A selected upstream Conv output already has QDQ and is reused.
+Each selected Conv input receives scalar UINT8 QDQ (INT8 on request). Rounding has to gain
+something, so another operator reads the quantized value only if that lets it, or the operator
+before it, run on integers. `QuantizedEdges` in `src/onnx_utils/readers.rs` decides this, also for
+the removal of ReLUs. A selected upstream Conv output already has QDQ and is reused.
 Conv outputs and tensors that lost their ReLU are renamed internally and restored by DQ,
 preserving original public output names and downstream references. Q/DQ nodes are inserted in
 execution order. Generated activation names avoid existing graph names and

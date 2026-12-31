@@ -67,7 +67,8 @@ pub struct CalibrationReport {
     /// Every method that was compared, with the relative difference between its outputs and
     /// those of the FP32 model on the calibration samples (0.05 is 5%).
     ///
-    /// Empty if [`QuantConfig::calibration_method`] is set, because nothing is compared then.
+    /// A method whose model fails is left out. Empty if [`QuantConfig::calibration_method`] is
+    /// set, because nothing is compared then, or if the outputs cannot be compared.
     pub output_errors: Vec<(CalibrationMethod, f64)>,
 }
 
@@ -85,10 +86,10 @@ pub struct CalibrationReport {
 /// and the one whose outputs are closest to the FP32 model is used. Call
 /// [`quantize_static_with_report`] to see the result.
 ///
-/// A ReLU or ReLU6 whose output is quantized next is removed, because quantizing from zero
-/// upward cuts off the same values. Operators that share the input of a selected Conv read its
-/// quantized value too, except AveragePool and Conv nodes that are not selected. The output of a
-/// MaxPool between quantized tensors gets the range of its input.
+/// A ReLU, ReLU6 or other Clip whose output is quantized next is removed if quantization cuts off
+/// the same values. Operators that share the input of a selected Conv read its quantized value if
+/// that lets them, or the operator before them, run on integers, and the FP32 value otherwise. The
+/// output of a MaxPool between quantized tensors gets the range of its input.
 ///
 /// `QuantConfig::int8()` uses one scale per weight tensor. `with_per_channel(true)` is
 /// recommended and is the default of the CLI and Python calibration: it ran faster on every
@@ -191,10 +192,7 @@ pub fn quantize_static_with_report(
                 CalibrationMethod::default()
             ),
         }
-        let best = output_errors
-            .iter()
-            .filter(|(_, error)| error.is_finite())
-            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let best = output_errors.iter().min_by(|a, b| a.1.total_cmp(&b.1));
         // Without a comparison, the default method is used.
         activations.method = best.map_or_else(CalibrationMethod::default, |(method, _)| *method);
         if let Some((_, error)) = best.filter(|(_, error)| *error > HIGH_OUTPUT_ERROR) {
@@ -239,6 +237,8 @@ fn check_samples(dataset: &CalibrationDataset, sizes: &[Option<usize>]) -> Resul
 }
 
 /// Output error of each candidate method. Leaves the last one set in `activations`.
+///
+/// A method whose model fails is left out with a warning. Returns an error if none remains.
 fn compare_methods(
     model: &OnnxModel,
     weights: &[QdqWeightInput],
@@ -247,19 +247,23 @@ fn compare_methods(
     dataset: &CalibrationDataset,
 ) -> Result<Vec<(CalibrationMethod, f64)>> {
     let reference = Reference::new(source, dataset)?;
-    let mut errors = Vec::new();
+    let (mut errors, mut failures) = (Vec::new(), Vec::new());
     for method in CANDIDATES {
         activations.method = method;
         let candidate = model.encode_simulated(weights, activations)?;
-        errors.push((method, reference.output_error(candidate)?));
+        match reference.output_error(candidate) {
+            Ok(error) => errors.push((method, error)),
+            Err(e) => failures.push((method, e)),
+        }
     }
-    if errors.iter().any(|(_, error)| error.is_finite()) {
-        Ok(errors)
-    } else {
-        Err(QuantizeError::Calibration {
-            reason: "the model outputs are not finite".into(),
-        })
+    if errors.is_empty() {
+        // Usually, all fail for the same reason.
+        return Err(failures.swap_remove(0).1);
     }
+    for (method, e) in failures {
+        log::warn!("not using {method}: {e}");
+    }
+    Ok(errors)
 }
 
 /// Experimental activation QDQ for fixed-input MatMul/Gemm feed-forward graphs.

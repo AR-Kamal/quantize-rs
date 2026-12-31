@@ -376,6 +376,7 @@ fn prepare_tract_model(
     adapt_operators(&mut proto);
     let mut onnx = tract_onnx::onnx();
     super::resize::register(&mut onnx.op_register);
+    super::operators::register(&mut onnx.op_register);
     let parsed = onnx.parse(&proto, directory)?;
     if let Some(name) = parsed.unresolved_inputs.first() {
         tract_core::internal::bail!("could not resolve input '{name}'");
@@ -387,9 +388,12 @@ fn prepare_tract_model(
 ///
 /// tract needs fixed sizes to resolve what models compute from them, such as the target of a
 /// Reshape. Shapes recorded for other tensors may name the open sizes and would contradict the
-/// fixed ones, so they are dropped. tract works them out again.
+/// fixed ones, so they are dropped. tract works them out again. Some models have such shapes even
+/// though the size of their input was fixed later.
 fn fix_input_shape(proto: &mut pb::ModelProto, shape: &[usize]) {
     use pb::{tensor_shape_proto::dimension::Value::DimValue, type_proto::Value::TensorType};
+    let is_open =
+        |dim: &pb::tensor_shape_proto::Dimension| !matches!(dim.value, Some(DimValue(n)) if n > 0);
     let Some(graph) = proto.graph.as_mut() else {
         return;
     };
@@ -405,14 +409,21 @@ fn fix_input_shape(proto: &mut pb::ModelProto, shape: &[usize]) {
     let mut was_open = false;
     let dims = tensor.shape.iter_mut().flat_map(|s| &mut s.dim);
     for (dim, size) in dims.zip(shape) {
-        if !matches!(dim.value, Some(DimValue(n)) if n > 0) {
+        if is_open(dim) {
             dim.value = Some(DimValue(*size as i64));
             was_open = true;
         }
     }
-    if was_open {
-        graph.value_info.clear();
-    }
+    let has_open_size = |value: &pb::ValueInfoProto| {
+        let shape = match value.r#type.as_ref().and_then(|t| t.value.as_ref()) {
+            Some(TensorType(tensor)) => tensor.shape.as_ref(),
+            _ => None,
+        };
+        shape.is_some_and(|shape| shape.dim.iter().any(is_open))
+    };
+    graph
+        .value_info
+        .retain(|value| !was_open && !has_open_size(value));
 }
 
 /// Rewrite operators that tract 0.21 misreads. Only the inference copy changes.
@@ -420,8 +431,7 @@ fn adapt_operators(proto: &mut pb::ModelProto) {
     let mut opsets = proto.opset_import.iter();
     let default = opsets.find(|o| matches!(o.domain.as_str(), "" | "ai.onnx"));
     let opset = default.map_or(1, |o| o.version);
-    // Older versions of Resize require roi and scales.
-    let Some(graph) = proto.graph.as_mut().filter(|_| opset >= 13) else {
+    let Some(graph) = proto.graph.as_mut() else {
         return;
     };
     let is_empty = |t: &pb::TensorProto| t.dims.contains(&0);
@@ -437,11 +447,10 @@ fn adapt_operators(proto: &mut pb::ModelProto) {
     for node in &mut graph.node {
         let int = |name: &str| node.attribute.iter().find(|a| a.name == name).map(|a| a.i);
         match node.op_type.as_str() {
-            // With ceil_mode, the last window may end outside the input. From opset 19 on, ONNX
-            // Runtime averages over the part inside, like PyTorch. tract also counts the rest if
-            // count_include_pad is set, as ONNX Runtime does for older opsets. Without padding,
-            // that attribute has no other effect.
-            "AveragePool" if opset >= 19 && int("ceil_mode") == Some(1) => {
+            // With ceil_mode, the last window may end outside the input. PyTorch averages over the
+            // part inside. tract also counts the rest if count_include_pad is set. Without
+            // padding, that attribute has no other effect. The saved model loses it as well.
+            "AveragePool" if int("ceil_mode") == Some(1) => {
                 let padded = |a: &pb::AttributeProto| match a.name.as_str() {
                     "pads" => a.ints.iter().any(|&pad| pad != 0),
                     "auto_pad" => !matches!(&a.s[..], b"" | b"NOTSET" | b"VALID"),
@@ -451,9 +460,10 @@ fn adapt_operators(proto: &mut pb::ModelProto) {
                     node.attribute.retain(|a| a.name != "count_include_pad");
                 }
             }
-            // PyTorch writes empty tensors for roi and scales up to opset 12. tract then returns
-            // the input unchanged. An empty name says the same.
-            "Resize" => {
+            // PyTorch writes empty tensors for roi and scales up to opset 12, which requires these
+            // inputs. In later opsets, tract then returns the input unchanged. An empty name says
+            // the same.
+            "Resize" if opset >= 13 => {
                 for input in node.input.iter_mut().skip(1) {
                     if empty.contains(input) {
                         input.clear();
@@ -461,6 +471,11 @@ fn adapt_operators(proto: &mut pb::ModelProto) {
                 }
             }
             _ => {}
+        }
+        // An empty name stands for an omitted input. tract counts those at the end as missing, for
+        // example if a Pad does not set its value.
+        while node.input.last().is_some_and(String::is_empty) {
+            node.input.pop();
         }
     }
 }
@@ -640,7 +655,7 @@ pub(super) mod tests {
         }
     }
 
-    fn int(name: &str, i: i64) -> pb::AttributeProto {
+    pub(in crate::calibration) fn int(name: &str, i: i64) -> pb::AttributeProto {
         pb::AttributeProto {
             name: name.into(),
             r#type: AttributeType::Int as i32,
@@ -658,12 +673,39 @@ pub(super) mod tests {
         }
     }
 
-    /// Run one operator with tract, as calibration does.
+    /// Run one operator with tract, as calibration does. It reads `x`.
     pub(in crate::calibration) fn run_node(
         version: i64,
         op: &str,
         inputs: &[&str],
         attributes: Vec<pb::AttributeProto>,
+        initializer: Vec<pb::TensorProto>,
+        x: Tensor,
+    ) -> Tensor {
+        let operator = node(op, inputs, "y", attributes);
+        run_nodes(version, vec![operator], initializer, x)
+    }
+
+    pub(in crate::calibration) fn node(
+        op: &str,
+        inputs: &[&str],
+        output: &str,
+        attribute: Vec<pb::AttributeProto>,
+    ) -> pb::NodeProto {
+        pb::NodeProto {
+            name: output.into(),
+            op_type: op.into(),
+            input: inputs.iter().map(|i| i.to_string()).collect(),
+            output: vec![output.into()],
+            attribute,
+            ..Default::default()
+        }
+    }
+
+    /// Compute `y` from `x` with several operators.
+    pub(in crate::calibration) fn run_nodes(
+        version: i64,
+        node: Vec<pb::NodeProto>,
         initializer: Vec<pb::TensorProto>,
         x: Tensor,
     ) -> Tensor {
@@ -697,13 +739,7 @@ pub(super) mod tests {
                     ..Default::default()
                 }],
                 initializer,
-                node: vec![pb::NodeProto {
-                    op_type: op.into(),
-                    input: inputs.iter().map(|i| i.to_string()).collect(),
-                    output: vec!["y".into()],
-                    attribute: attributes,
-                    ..Default::default()
-                }],
+                node,
                 ..Default::default()
             }),
             ..Default::default()
@@ -714,12 +750,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_opset_decides_how_windows_that_end_outside_the_input_are_averaged() {
+    fn windows_that_end_outside_the_input_average_the_part_inside() {
         // 1 to 9 in three rows. Windows cover four pixels, two, or one at the end. EfficientNet
         // from Hugging Face averages everything with one huge window.
         let x = Tensor::from_shape(&[1, 1, 3, 3], &[1f32, 2., 3., 4., 5., 6., 7., 8., 9.]).unwrap();
         for (opset, kernel, expected) in [
-            (18, 2, vec![3.0, 2.25, 3.75, 2.25]),
+            (13, 2, vec![3.0, 4.5, 7.5, 9.0]),
             (19, 2, vec![3.0, 4.5, 7.5, 9.0]),
             (19, 1280, vec![5.0]),
         ] {
@@ -732,6 +768,30 @@ pub(super) mod tests {
             ];
             let y = run_node(opset, "AveragePool", &["x"], attributes, vec![], x.clone());
             assert_eq!(y.as_slice::<f32>().unwrap(), expected, "opset {opset}");
+        }
+    }
+
+    #[test]
+    fn omitted_inputs_at_the_end_do_not_count() {
+        // PyTorch writes `F.pad` like this. The missing value means zero.
+        let pads = pb::TensorProto {
+            name: "pads".into(),
+            dims: vec![4],
+            data_type: pb::tensor_proto::DataType::Int64 as i32,
+            int64_data: vec![0, 1, 0, 0],
+            ..Default::default()
+        };
+        let x = tensor2(&[[1f32, 2.0]]);
+        for opset in [11, 13, 18] {
+            let y = run_node(
+                opset,
+                "Pad",
+                &["x", "pads", ""],
+                vec![],
+                vec![pads.clone()],
+                x.clone(),
+            );
+            assert_eq!(y, tensor2(&[[0f32, 1.0, 2.0]]), "opset {opset}");
         }
     }
 

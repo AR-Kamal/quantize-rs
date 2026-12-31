@@ -12,6 +12,8 @@ use std::path::Path;
 #[cfg(feature = "calibration")]
 pub mod inference;
 #[cfg(feature = "calibration")]
+mod operators;
+#[cfg(feature = "calibration")]
 mod output_error;
 #[cfg(feature = "calibration")]
 mod resize;

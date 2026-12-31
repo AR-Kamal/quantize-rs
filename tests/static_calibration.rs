@@ -436,6 +436,200 @@ fn test_relus_are_replaced_by_quantization_from_zero() {
     }
 }
 
+/// Clip the model input to `limits`, and use the result in a Conv and in `last`.
+fn clipped_input(limits: [f32; 2], last: Vec<pb::NodeProto>) -> pb::ModelProto {
+    let mut nodes = vec![
+        node("Clip", &["X", "low", "high"], "z"),
+        node("Conv", &["z", "w"], "c"),
+    ];
+    nodes.extend(last);
+    let output = nodes.last().unwrap().output[0].clone();
+    let output = vec![value(&output, &[1, 1, 2, 2])];
+    let mut m = graph_model(nodes, &[("w", [1, 1], &[1.0])], output);
+    for (name, limit) in ["low", "high"].iter().zip(limits) {
+        m.graph.as_mut().unwrap().initializer.push(pb::TensorProto {
+            name: name.to_string(),
+            data_type: DataType::Float as i32,
+            float_data: vec![limit],
+            ..Default::default()
+        });
+    }
+    m
+}
+
+#[test]
+fn test_a_clip_of_the_model_input_goes_if_quantization_cuts_off_the_same() {
+    // ONNX Runtime 1.22 cannot open a model in which it would remove such a Clip.
+    let operators = |g: &pb::GraphProto| -> Vec<String> {
+        let nodes = g.node.iter().map(|n| n.op_type.clone());
+        let quantization = ["QuantizeLinear", "DequantizeLinear"];
+        nodes
+            .filter(|op| !quantization.contains(&&op[..]))
+            .collect()
+    };
+    let input_scale = |g: &pb::GraphProto| {
+        let mut nodes = g.node.iter();
+        let quantize = nodes.find(|n| n.op_type == "QuantizeLinear" && n.input[0] == "X")?;
+        let scale = g.initializer.iter().find(|t| t.name == quantize.input[1]);
+        Some(scale.unwrap().float_data[0])
+    };
+    let (wide, narrow) = ([-3.0, 0.5, 2.0, 0.25], [-0.5, 0.5, 0.25, 0.0]);
+    for kind in [ActivationType::UInt8, ActivationType::Int8] {
+        for (limits, sample, relu) in [
+            ([0.0, 1.0], wide, false),
+            ([0.0, 1.0], wide, true),
+            ([-1.0, 1.0], narrow, false),
+        ] {
+            let mut m = clipped_input(limits, vec![]);
+            if relu {
+                let g = m.graph.as_mut().unwrap();
+                g.node.insert(1, node("Relu", &["z"], "r"));
+                g.node[2].input[0] = "r".into();
+            }
+            let g = calibrated(&m, sample, kind, &[]);
+            assert_eq!(operators(&g), ["Conv"], "{limits:?}");
+            assert_eq!(input_scale(&g), Some(1.0 / 255.0));
+            // The limits are gone as well.
+            let tensors: Vec<_> = g.initializer.iter().map(|t| t.name.as_str()).collect();
+            assert!(!tensors.contains(&"low") && !tensors.contains(&"high"));
+            assert_eq!(g.input, m.graph.unwrap().input);
+        }
+    }
+    let unchanged = |m: &pb::ModelProto| {
+        let g = calibrated(m, wide, ActivationType::UInt8, &[]);
+        assert_eq!(operators(&g), operators(m.graph.as_ref().unwrap()));
+        assert_eq!(input_scale(&g), None);
+    };
+    // Something else needs the clipped FP32 value, or it is a model output.
+    unchanged(&clipped_input(
+        [0.0, 1.0],
+        vec![node("Sub", &["z", "c"], "Y")],
+    ));
+    let mut output = clipped_input([0.0, 1.0], vec![]);
+    let outputs = &mut output.graph.as_mut().unwrap().output;
+    outputs.push(value("z", &[1, 1, 2, 2]));
+    unchanged(&output);
+    // The quantized range always includes zero, but this Clip returns 0.5 or more.
+    unchanged(&clipped_input([0.5, 1.0], vec![]));
+    // The lowest integer stands for -1.004, because zero has to be an integer as well.
+    unchanged(&clipped_input([-1.0, 1.0], vec![]));
+}
+
+/// Operators in `source` that calibration replaced in the graph `g`.
+fn replaced(source: &pb::ModelProto, g: &pb::GraphProto) -> Vec<String> {
+    let calibrated = pb::ModelProto {
+        graph: Some(g.clone()),
+        ..source.clone()
+    };
+    let load = |m: &pb::ModelProto| OnnxModel::from_bytes(&m.encode_to_vec()).unwrap();
+    let (source, calibrated) = (load(source), load(&calibrated));
+    let nodes = source.replaced_nodes(&calibrated).into_iter();
+    nodes.map(String::from).collect()
+}
+
+#[test]
+fn test_quantization_replaces_what_limits_a_sum() {
+    // ONNX Runtime 1.22 cannot open a model in which one of these follows an operator that runs on
+    // integers, unless it is a single Relu.
+    let model = |between: &[&str], last: Vec<pb::NodeProto>| {
+        let mut nodes = vec![
+            node("Conv", &["X", "w"], "a"),
+            node("Conv", &["X", "half"], "b"),
+            node("Add", &["a", "b"], "s"),
+        ];
+        let mut tensor = String::from("s");
+        for (index, op) in between.iter().enumerate() {
+            let output = format!("t{index}");
+            nodes.push(match *op {
+                "Clip" => node(op, &[&tensor, "low", "high"], &output),
+                _ => node(op, &[&tensor], &output),
+            });
+            tensor = output;
+        }
+        nodes.push(node("Conv", &[&tensor, "w"], "Y"));
+        nodes.extend(last);
+        let weights: [(&str, [i64; 2], &[f32]); 2] =
+            [("w", [1, 1], &[1.0]), ("half", [1, 1], &[0.5])];
+        let mut m = graph_model(nodes, &weights, vec![value("Y", &[1, 1, 2, 2])]);
+        let limits = clipped_input([-1.0, 1.0], vec![])
+            .graph
+            .unwrap()
+            .initializer;
+        let limits = limits.into_iter().filter(|t| t.name != "w");
+        m.graph.as_mut().unwrap().initializer.extend(limits);
+        m
+    };
+    // The sum lies between -0.8 and 3, so the highest integer stands for 1.002 after the Clip.
+    let sample = [-1.6 / 3.0, 0.5, 2.0, 0.25];
+    // The operator before the QDQ pair before the last Conv.
+    let source_of_y = |g: &pb::GraphProto| {
+        let conv = producer(g, quantization(g, "Y").0);
+        let source = quantization(g, &conv.input[0]).0;
+        producer(g, source).op_type.clone()
+    };
+    for (between, removed) in [
+        (vec!["Clip"], vec!["Clip"]),
+        (vec!["Clip", "Clip"], vec!["Clip", "Clip"]),
+        (vec!["Relu", "Relu"], vec!["Relu", "Relu"]),
+        (vec!["Relu", "Clip"], vec!["Relu", "Clip"]),
+        (vec!["Relu"], vec!["Relu"]),
+    ] {
+        let m = model(&between, vec![]);
+        let g = calibrated(&m, sample, ActivationType::UInt8, &[]);
+        assert_eq!(source_of_y(&g), "Add", "{between:?}");
+        assert_eq!(replaced(&m, &g), removed);
+        // The FP32 values before the limits can have other readers.
+        let mut m = model(&between, vec![node("Tanh", &["s"], "Z")]);
+        let outputs = &mut m.graph.as_mut().unwrap().output;
+        outputs.push(value("Z", &[1, 1, 2, 2]));
+        let g = calibrated(&m, sample, ActivationType::UInt8, &[]);
+        let stays = between == ["Relu"];
+        assert_eq!(source_of_y(&g), if stays { "Relu" } else { "Add" });
+        assert_eq!(replaced(&m, &g).is_empty(), stays, "{between:?}");
+        // If another Conv reads them, so that the Add runs on integers, the first limit gets their
+        // quantized value.
+        let mut m = model(&between, vec![node("Conv", &["s", "w"], "Z")]);
+        let outputs = &mut m.graph.as_mut().unwrap().output;
+        outputs.push(value("Z", &[1, 1, 2, 2]));
+        let g = calibrated(&m, sample, ActivationType::UInt8, &[]);
+        let source = if stays { "Relu" } else { "DequantizeLinear" };
+        assert_eq!(source_of_y(&g), source, "{between:?}");
+        assert_eq!(replaced(&m, &g).is_empty(), stays, "{between:?}");
+    }
+    // Something else needs the limited FP32 value.
+    let m = model(&["Clip"], vec![node("Sub", &["t0", "X"], "Z")]);
+    let mut g = calibrated(&m, sample, ActivationType::UInt8, &[]);
+    assert_eq!(source_of_y(&g), "Clip");
+    assert!(replaced(&m, &g).is_empty());
+    // A broken file is no reason to panic.
+    for node in &mut g.node {
+        node.input.clear();
+    }
+    assert!(replaced(&m, &g).is_empty());
+}
+
+#[test]
+fn test_a_replaced_clip_is_told_from_a_lost_one() {
+    let calibrate = |m| calibrated(m, [-3.0, 0.5, 2.0, 0.25], ActivationType::UInt8, &[]);
+    let m = clipped_input([0.0, 1.0], vec![]);
+    let g = calibrate(&m);
+    assert_eq!(replaced(&m, &g), ["Clip"]);
+    // These limits would cut off more than the quantization does.
+    assert!(replaced(&clipped_input([0.5, 1.0], vec![]), &g).is_empty());
+    assert!(replaced(&clipped_input([0.0, 0.5], vec![]), &g).is_empty());
+    // Here, the Sub would read the model input without its Clip.
+    let m = clipped_input([0.0, 1.0], vec![node("Sub", &["z", "c"], "Y")]);
+    let mut g = calibrate(&m);
+    assert!(replaced(&m, &g).is_empty());
+    g.node.retain(|n| n.op_type != "Clip");
+    for input in g.node.iter_mut().flat_map(|n| &mut n.input) {
+        if input == "z" {
+            *input = "X".into();
+        }
+    }
+    assert!(replaced(&m, &g).is_empty());
+}
+
 #[test]
 fn test_replaced_nodes_are_told_from_lost_ones() {
     let constant = |name: &str, number: f32| pb::NodeProto {
@@ -566,14 +760,16 @@ fn test_readers_of_a_quantized_input() {
         }],
         ..node("AveragePool", &["a"], "pool")
     };
-    let outputs = ["mul", "conv", "pool", "excluded", "a"];
+    let outputs = ["exp", "conv", "after", "pool", "excluded", "a"];
     let m = graph_model(
         vec![
             node("Add", &["X", "X"], "before"),
             node("Relu", &["before"], "a"),
-            // Reads "a" before the first Conv does.
+            // Read "a" before the first Conv does.
+            node("Exp", &["a"], "exp"),
             node("Mul", &["a", "a"], "mul"),
             node("Conv", &["a", "selected"], "conv"),
+            node("Conv", &["mul", "selected"], "after"),
             pool,
             node("Conv", &["a", "sensitive"], "excluded"),
         ],
@@ -594,6 +790,9 @@ fn test_readers_of_a_quantized_input() {
     assert_eq!(producer(&g, "a").op_type, "Relu");
     assert_eq!(producer(&g, "pool").input[0], "a");
     assert_eq!(producer(&g, "excluded").input[0], "a");
+    // So does Exp, which cannot run on integers.
+    assert_eq!(producer(&g, "exp").input[0], "a");
+    // Mul can, because its result is quantized too.
     let mul = producer(&g, "mul");
     assert_eq!(quantization(&g, &mul.input[0]).0, "a");
     assert_eq!(mul.input[0], mul.input[1]);
@@ -704,31 +903,96 @@ fn test_a_relu6_after_max_pool_keeps_its_limit() {
 
 #[test]
 fn test_the_bias_after_max_pool_fits_the_range_of_the_pool() {
-    let mut m = graph_model(
-        vec![
-            node("Conv", &["X", "weight"], "c"),
-            first_value("c", "p"),
-            node("Conv", &["p", "tiny", "bias"], "Y"),
-        ],
-        &[("weight", [1, 1], &[1.0]), ("tiny", [1, 1], &[1e-9])],
-        vec![value("Y", &[1, 1, 1, 1])],
-    );
     let bias = pb::TensorProto {
-        name: "bias".into(),
+        name: "stored".into(),
         dims: vec![1],
         data_type: DataType::Float as i32,
         float_data: vec![1.0],
         ..Default::default()
     };
-    m.graph.as_mut().unwrap().initializer.push(bias);
-    let g = calibrated(&m, [1.0, 2.0, 3.0, 4.0], ActivationType::UInt8, &[]);
-    let conv = producer(&g, quantization(&g, "Y").0);
-    let input_scale = f64::from(quantization(&g, &conv.input[0]).1);
-    let mut tensors = g.initializer.iter();
-    let weight_scale = tensors.find(|t| t.name == "tiny_scale").unwrap();
-    // ONNX Runtime stores the bias as INT32. 2^30 is the largest number of steps in use.
-    let steps = 1.0 / (input_scale * f64::from(weight_scale.float_data[0]));
-    assert!((steps / f64::from(1 << 30) - 1.0).abs() < 1e-5, "{steps}");
+    let constant = pb::NodeProto {
+        attribute: vec![pb::AttributeProto {
+            name: "value".into(),
+            r#type: pb::attribute_proto::AttributeType::Tensor as i32,
+            t: Some(bias.clone()),
+            ..Default::default()
+        }],
+        ..node("Constant", &[], "stored")
+    };
+    // Exporters also write the bias as a Constant node, or behind an Identity.
+    for (is_node, name) in [(false, "stored"), (true, "stored"), (false, "copy")] {
+        let mut m = graph_model(
+            vec![
+                node("Conv", &["X", "weight"], "c"),
+                first_value("c", "p"),
+                node("Conv", &["p", "tiny", name], "Y"),
+            ],
+            &[("weight", [1, 1], &[1.0]), ("tiny", [1, 1], &[1e-9])],
+            vec![value("Y", &[1, 1, 1, 1])],
+        );
+        let graph = m.graph.as_mut().unwrap();
+        if is_node {
+            graph.node.insert(0, constant.clone());
+        } else {
+            graph.initializer.push(bias.clone());
+        }
+        if name == "copy" {
+            graph.node.insert(0, node("Identity", &["stored"], name));
+        }
+        let g = calibrated(&m, [1.0, 2.0, 3.0, 4.0], ActivationType::UInt8, &[]);
+        let conv = producer(&g, quantization(&g, "Y").0);
+        let input_scale = f64::from(quantization(&g, &conv.input[0]).1);
+        let mut tensors = g.initializer.iter();
+        let weight_scale = tensors.find(|t| t.name == "tiny_scale").unwrap();
+        // ONNX Runtime stores the bias as INT32. 2^30 is the largest number of steps in use.
+        let steps = 1.0 / (input_scale * f64::from(weight_scale.float_data[0]));
+        let part = steps / f64::from(1 << 30);
+        assert!((part - 1.0).abs() < 1e-5, "{is_node} {name}: {steps}");
+    }
+}
+
+#[test]
+fn test_average_pool_drops_attributes_that_the_integer_version_gets_wrong() {
+    let attribute = |name: &str, values: &[i64]| pb::AttributeProto {
+        name: name.into(),
+        r#type: match values {
+            [_] => pb::attribute_proto::AttributeType::Int as i32,
+            _ => pb::attribute_proto::AttributeType::Ints as i32,
+        },
+        i: values[0],
+        ints: values.to_vec(),
+        ..Default::default()
+    };
+    // count_include_pad should only matter with padding. ONNX Runtime cannot open a model if the
+    // integer version has dilations, which are new in opset 19. One is the default.
+    for (opset, padding, kept) in [(13, 0, 3), (18, 0, 3), (18, 1, 4), (19, 0, 3), (19, 1, 4)] {
+        let mut pool = pb::NodeProto {
+            attribute: vec![
+                attribute("kernel_shape", &[2, 2]),
+                attribute("pads", &[padding; 4]),
+                attribute("ceil_mode", &[1]),
+                attribute("count_include_pad", &[1]),
+            ],
+            ..node("AveragePool", &["c"], "p")
+        };
+        if opset == 19 {
+            pool.attribute.push(attribute("dilations", &[1, 1]));
+        }
+        let mut m = graph_model(
+            vec![
+                node("Conv", &["X", "first"], "c"),
+                pool.clone(),
+                node("Conv", &["p", "second"], "Y"),
+            ],
+            &[("first", [1, 1], &[1.0]), ("second", [1, 1], &[1.0])],
+            vec![value("Y", &[1, 1, 1 + 2 * padding, 1 + 2 * padding])],
+        );
+        m.opset_import[0].version = opset;
+        let g = calibrated(&m, [1.0, 2.0, 3.0, 4.0], ActivationType::UInt8, &[]);
+        let expected = &pool.attribute[..kept];
+        let pool = g.node.iter().find(|n| n.op_type == "AveragePool").unwrap();
+        assert_eq!(pool.attribute, expected, "opset {opset}, padding {padding}");
+    }
 }
 
 #[test]
@@ -869,6 +1133,92 @@ fn test_models_that_cannot_be_compared_use_the_default_method() {
     assert!(bytes == calibrate_with(&m, &dataset, Some(CalibrationMethod::default())).1);
 }
 
+/// A detector that returns the scores above 0.4. The last two pixels count five times less.
+///
+/// Every sample has an ordinary object in the first pixel, except for the first one: it only has
+/// a rare object, which disappears if its brightness is cut off.
+fn detector() -> (pb::ModelProto, CalibrationDataset) {
+    let nodes = vec![
+        node("Conv", &["X", "w"], "c"),
+        node("Mul", &["c", "importance"], "s"),
+        node("Reshape", &["s", "flat"], "scores"),
+        node("Greater", &["scores", "limit"], "found"),
+        node("NonZero", &["found"], "positions"),
+        node("Transpose", &["positions"], "rows"),
+        node("GatherND", &["scores", "rows"], "Y"),
+    ];
+    let mut m = graph_model(nodes, &[("w", [1, 1], &[1.0])], vec![value("Y", &[])]);
+    let g = m.graph.as_mut().unwrap();
+    // The number of objects is not known in advance.
+    let output = g.output[0].r#type.as_mut().unwrap().value.as_mut().unwrap();
+    if let pb::type_proto::Value::TensorType(tensor) = output {
+        tensor.shape = None;
+    }
+    let float = |name: &str, dims: &[i64], values: &[f32]| pb::TensorProto {
+        name: name.into(),
+        dims: dims.to_vec(),
+        data_type: DataType::Float as i32,
+        float_data: values.to_vec(),
+        ..Default::default()
+    };
+    g.initializer.extend([
+        float("importance", &[2, 2], &[1.0, 1.0, 0.2, 0.2]),
+        float("limit", &[], &[0.4]),
+        int64("flat", &[1], &[-1]),
+    ]);
+    let mut samples = samples_with_outlier(1.0).samples;
+    samples[0] = vec![0.0, -0.5, 5.0, -0.25];
+    let samples = CalibrationDataset::from_samples(samples, vec![1, 2, 2]).unwrap();
+    (m, samples)
+}
+
+#[test]
+fn test_a_method_that_loses_an_object_is_not_the_best_one() {
+    let (m, dataset) = detector();
+    let (report, _, scale) = calibrate_with(&m, &dataset, None);
+    assert!(scale * 255.0 > 5.0, "the object is gone: {report:?}");
+    let errors: Vec<_> = report.output_errors.iter().map(|(_, e)| *e).collect();
+    // `percentile:99.99` loses the only object in one of 32 samples.
+    assert_eq!(errors.len(), 3);
+    assert!(
+        errors[2] > 1.0 / 32.0 && errors[2] < 1.5 / 32.0,
+        "{errors:?}"
+    );
+    assert!(errors[0] < 1.0 / 64.0, "{errors:?}");
+}
+
+#[test]
+fn test_a_method_that_makes_the_model_fail_is_left_out() {
+    // Without an object, there is no first row. `percentile:99.99` is also the default method.
+    let (mut m, dataset) = detector();
+    let g = m.graph.as_mut().unwrap();
+    g.node.last_mut().unwrap().output[0] = "objects".into();
+    g.node.push(node("Gather", &["objects", "first"], "Y"));
+    g.initializer.push(int64("first", &[1], &[0]));
+    let (report, _, scale) = calibrate_with(&m, &dataset, None);
+    assert!(scale * 255.0 > 5.0, "the object is gone: {report:?}");
+    let methods = report.output_errors.iter().map(|(m, _)| m.to_string());
+    let methods: Vec<_> = methods.collect();
+    assert_eq!(methods, ["minmax", "percentile:99.999"]);
+}
+
+#[test]
+fn test_an_operator_that_makes_tract_panic_only_prevents_the_comparison() {
+    // Exporters write a crop as negative padding, on which tract 0.21 panics.
+    let mut m = model();
+    let g = m.graph.as_mut().unwrap();
+    g.node[0].output[0] = "c".into();
+    g.node.push(node("Pad", &["c", "crop"], "Y"));
+    let crop = int64("crop", &[8], &[0, 0, 0, 0, 0, 0, -1, -1]);
+    g.initializer.push(crop);
+    g.output = vec![value("Y", &[1, 2, 1, 1])];
+    let dataset = samples_with_outlier(5.0);
+    let (report, bytes, _) = calibrate_with(&m, &dataset, None);
+    assert!(report.output_errors.is_empty());
+    assert_eq!(report.method.to_string(), "percentile:99.99");
+    assert!(bytes == calibrate_with(&m, &dataset, Some(report.method)).1);
+}
+
 #[test]
 fn test_filters_shared_inputs_and_generated_name_collisions() {
     let dir = tempfile::tempdir().unwrap();
@@ -1003,12 +1353,16 @@ fn test_open_input_sizes_are_calibrated_with_the_shape_of_the_samples() {
     let g = unnamed.graph.as_mut().unwrap();
     open_size(&mut g.input[0], 0, None);
     g.output[0] = value("Y", &[-1, 8]);
+    // Somebody set the input size of an open model, but not the shapes that follow from it.
+    let mut partly = named.clone();
+    let input = fixed.graph.as_ref().unwrap().input[0].clone();
+    partly.graph.as_mut().unwrap().input[0] = input;
 
     let dataset = data(1.0);
     let (report, bytes, _) = calibrate_with(&fixed, &dataset, None);
     let expected = pb::ModelProto::decode(&bytes[..]).unwrap().graph.unwrap();
     assert!(!report.output_errors.is_empty());
-    for source in [named, unnamed] {
+    for source in [named, unnamed, partly] {
         let (open_report, bytes, _) = calibrate_with(&source, &dataset, None);
         assert_eq!(format!("{open_report:?}"), format!("{report:?}"));
         let g = pb::ModelProto::decode(&bytes[..]).unwrap().graph.unwrap();

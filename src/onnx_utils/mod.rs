@@ -11,6 +11,8 @@ pub mod graph_builder;
 mod matrix_calibrated;
 mod opset;
 #[cfg(feature = "calibration")]
+mod readers;
+#[cfg(feature = "calibration")]
 mod relu;
 mod replaced;
 mod selection;
@@ -505,6 +507,7 @@ impl OnnxModel {
     }
 
     /// Refuse models that keep weights outside the ONNX file.
+    #[cfg(feature = "calibration")]
     fn require_inline_tensors(&self) -> Result<()> {
         let mut tensors = self.proto.graph.iter().flat_map(|g| &g.initializer);
         match tensors.find(|t| is_external(t)) {

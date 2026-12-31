@@ -343,8 +343,8 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
             quantized_path: quantized,
             original_nodes: original_info.num_nodes,
             quantized_nodes: quantized_info.num_nodes,
-            original_inputs: original_info.inputs.len(),
-            quantized_inputs: quantized_info.inputs.len(),
+            original_inputs: original_model.required_inputs().len(),
+            quantized_inputs: quantized_model.required_inputs().len(),
             original_outputs: original_info.outputs.len(),
             quantized_outputs: quantized_info.outputs.len(),
             is_qdq,
@@ -373,8 +373,8 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
     );
     println!(
         "  Inputs:      {} vs {}",
-        original_info.inputs.len(),
-        quantized_info.inputs.len()
+        original_model.required_inputs().len(),
+        quantized_model.required_inputs().len()
     );
     println!(
         "  Outputs:     {} vs {}",
@@ -904,8 +904,8 @@ pub fn validate(
             quantized_path,
             original_nodes: original_info.num_nodes,
             quantized_nodes: quantized_info.num_nodes,
-            original_inputs: original_info.inputs.len(),
-            quantized_inputs: quantized_info.inputs.len(),
+            original_inputs: original_model.required_inputs().len(),
+            quantized_inputs: quantized_model.required_inputs().len(),
             original_outputs: original_info.outputs.len(),
             quantized_outputs: quantized_info.outputs.len(),
             is_qdq,

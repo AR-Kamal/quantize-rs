@@ -2,8 +2,8 @@
 //! model so validation or I/O errors leave the caller's model unchanged.
 
 use super::{
-    batch_norm::f32_values, graph_builder::QdqWeightInput, opset, replaced::producers, OnnxModel,
-    WeightTensor,
+    batch_norm::f32_values, graph_builder::QdqWeightInput, opset, readers::QuantizedEdges,
+    relu::remove_redundant_clips, replaced::producers, OnnxModel, WeightTensor,
 };
 use crate::calibration::{
     methods::{ActivationType, CalibrationMethod},
@@ -11,7 +11,8 @@ use crate::calibration::{
 };
 use crate::errors::{QuantizeError, Result};
 use crate::onnx_proto::{
-    tensor_proto, tensor_shape_proto, type_proto, GraphProto, NodeProto, TensorProto,
+    tensor_proto, tensor_shape_proto, type_proto, AttributeProto, GraphProto, NodeProto,
+    TensorProto,
 };
 use crate::quantization::{QuantConfig, QuantParams};
 use prost::Message;
@@ -32,8 +33,8 @@ pub(crate) struct Activations<'a> {
     pub(crate) rectified: HashSet<String>,
     /// Outputs of MaxPool nodes, with the quantized tensor whose range they take over.
     pub(crate) pooled: HashMap<String, String>,
-    /// Whether other operators also read the quantized inputs of the selected ones. Runtimes
-    /// can then run an Add on integers, and the operator before it as well.
+    /// Whether other operators may also read the quantized inputs of the selected ones, so that
+    /// runtimes can run an Add on integers. [`QuantizedEdges`] decides which of them do.
     pub(crate) share: bool,
 }
 
@@ -365,11 +366,6 @@ impl OnnxModel {
         let Some(graph) = self.proto.graph.as_ref() else {
             return Ok(());
         };
-        let initializers: HashMap<&str, &TensorProto> = graph
-            .initializer
-            .iter()
-            .map(|t| (t.name.as_str(), t))
-            .collect();
         let mut convs: HashMap<&str, Vec<&NodeProto>> = HashMap::new();
         for node in graph.node.iter().filter(|n| n.op_type == "Conv") {
             if let Some(weight) = node.input.get(1) {
@@ -382,11 +378,8 @@ impl OnnxModel {
                 .into_iter()
                 .flatten()
             {
-                let bias = node
-                    .input
-                    .get(2)
-                    .and_then(|name| initializers.get(name.as_str()))
-                    .and_then(|tensor| f32_values(tensor));
+                let bias = node.input.get(2);
+                let bias = bias.and_then(|name| f32_values(stored_tensor(graph, name)?));
                 if let Some(bias) = bias {
                     let input = activations.params(&node.input[0])?;
                     fit_bias(weight, &bias, input.scale());
@@ -404,6 +397,9 @@ impl OnnxModel {
         operators: &[&str],
     ) -> Result<()> {
         let mut candidate = self.with_activation_qdq(weights, activations, operators)?;
+        if let Some(graph) = candidate.proto.graph.as_mut() {
+            correct_average_pools(graph);
+        }
         // Reuses the existing atomic writer and weight QDQ transform.
         candidate.save_quantized(weights, path)?;
         *self = candidate;
@@ -438,15 +434,8 @@ impl OnnxModel {
                     .get(1)
                     .is_some_and(|w| weight_names.contains(w.as_str()))
         };
-        let selected_nodes = || graph.node.iter().filter(|n| selected(n));
-        // The node that computes one of these writes to a new name, and DequantizeLinear takes
-        // over the old one. All readers, including model outputs, then get the quantized value.
-        let mut output_edges = activations.rectified.clone();
-        output_edges.extend(selected_nodes().map(|n| n.output[0].clone()));
-        // These keep their floating-point value under the old name.
-        let mut input_edges: HashSet<_> = selected_nodes().map(|n| n.input[0].clone()).collect();
-        input_edges.retain(|edge| !output_edges.contains(edge));
-        let measured = sources(graph, output_edges.iter().chain(&input_edges));
+        let edges = QuantizedEdges::new(graph, selected, &activations.rectified, activations.share);
+        let measured = sources(graph, edges.outputs.iter().chain(&edges.inputs));
         let defaults: HashSet<_> = graph.initializer.iter().map(|t| &t.name).collect();
         graph
             .input
@@ -481,16 +470,10 @@ impl OnnxModel {
         let mut counter = 0;
         let mut dequantized: HashMap<String, String> = HashMap::new();
         let mut nodes = Vec::new();
-        for mut node in std::mem::take(&mut graph.node) {
-            let quantized_inputs = if selected(&node) {
-                1
-            } else if activations.share && !needs_float_input(&node) {
-                node.input.len()
-            } else {
-                0
-            };
-            for input in node.input.iter_mut().take(quantized_inputs) {
-                if !input_edges.contains(input) {
+        let originals = std::mem::take(&mut graph.node).into_iter().enumerate();
+        for (index, mut node) in originals {
+            for (slot, input) in node.input.iter_mut().enumerate() {
+                if !edges.reads.contains(&(index, slot)) {
                     continue;
                 }
                 if !dequantized.contains_key(input) {
@@ -510,7 +493,7 @@ impl OnnxModel {
             }
             let mut renamed = Vec::new();
             for output in &mut node.output {
-                if output_edges.contains(output) {
+                if edges.outputs.contains(output) {
                     let names = fresh_names(&mut used, &mut counter);
                     renamed.push((std::mem::replace(output, names[2].clone()), names));
                 }
@@ -529,6 +512,7 @@ impl OnnxModel {
             }
         }
         graph.node = nodes;
+        remove_redundant_clips(graph);
         let report = candidate.validate_connectivity();
         if !report.valid {
             return Err(unsupported(report.summary()));
@@ -554,6 +538,53 @@ fn sources<'a>(graph: &GraphProto, tensors: impl Iterator<Item = &'a String>) ->
 /// Largest INT32 bias magnitude allowed by [`fit_bias`]. The other half of the INT32 range
 /// stays free for the sum of weight and activation products.
 const MAX_QUANTIZED_BIAS: f64 = (1u32 << 30) as f64;
+
+/// Make the integer AveragePool of ONNX Runtime average the same pixels as PyTorch.
+///
+/// With `ceil_mode`, the last window may end outside the image. Only the part inside should count,
+/// but with `count_include_pad` the integer version divides by the size of the whole window. In
+/// FP32, ONNX Runtime 1.24 still does the same up to opset 18, and version 1.32 no longer does.
+/// Without padding, the attribute has no other effect. The integer version also does not know
+/// `dilations`, not even the default of 1.
+fn correct_average_pools(graph: &mut GraphProto) {
+    let nodes = graph.node.iter_mut();
+    for node in nodes.filter(|n| n.op_type == "AveragePool") {
+        let is_default =
+            |a: &AttributeProto| a.name == "dilations" && a.ints.iter().all(|&d| d == 1);
+        node.attribute.retain(|a| !is_default(a));
+        let is_set = |name| node.attribute.iter().any(|a| a.name == name && a.i == 1);
+        if !is_set("ceil_mode") || !is_set("count_include_pad") {
+            continue;
+        }
+        let padded = node.attribute.iter().any(|a| match a.name.as_str() {
+            "pads" => a.ints.iter().any(|&pad| pad != 0),
+            "auto_pad" => !matches!(&a.s[..], b"" | b"NOTSET" | b"VALID"),
+            _ => false,
+        });
+        if padded {
+            log::warn!(
+                "AveragePool '{}' has padding, ceil_mode and count_include_pad. ONNX Runtime may \
+                 compute it wrongly on integers at the border of the image, so compare the \
+                 accuracy of the result with the original model",
+                node.output.first().map_or("", String::as_str)
+            );
+        } else {
+            node.attribute.retain(|a| a.name != "count_include_pad");
+        }
+    }
+}
+
+/// The initializer or Constant node that a tensor comes from, also through Identity nodes.
+fn stored_tensor<'a>(graph: &'a GraphProto, name: &str) -> Option<&'a TensorProto> {
+    let mut source = name;
+    // Each node comes after the ones it reads from, so one pass from the end is enough.
+    for node in graph.node.iter().rev() {
+        if node.op_type == "Identity" && node.output.iter().any(|output| output == source) {
+            source = node.input.first()?;
+        }
+    }
+    opset::constant_tensor(graph, source)
+}
 
 /// Rescale Conv weight channels (axis 0) so that `bias / (input_scale * scale)` fits INT32.
 fn fit_bias(weight: &mut QdqWeightInput, bias: &[f32], input_scale: f32) {
@@ -616,15 +647,6 @@ fn fresh_names(used: &mut HashSet<String>, counter: &mut usize) -> [String; 5] {
             return names;
         }
     }
-}
-
-/// Whether an operator that is not quantized should keep the floating-point value of a tensor
-/// that is quantized for others.
-///
-/// A Conv that was not selected keeps its precise input. AveragePool does because it was much
-/// slower on integers in ONNX Runtime.
-fn needs_float_input(node: &NodeProto) -> bool {
-    matches!(node.op_type.as_str(), "Conv" | "AveragePool")
 }
 
 impl Activations<'_> {

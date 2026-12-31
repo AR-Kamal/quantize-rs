@@ -49,15 +49,17 @@ now supports fixed FP32 `[1,K]` inputs through Rust and CLI.
 INT4, mixed-bit overrides, multiple or non-image inputs, a fixed batch size other than 1,
 custom domains, subgraphs, existing QDQ graphs, weights in a separate file and sections the schema
 cannot preserve are rejected. tract operator support also limits otherwise eligible
-graphs: for example, it has no `Resize` with cubic interpolation. It ignores `antialias` in
-`Resize`, so ranges behind such a `Resize` are approximate.
+graphs: for example, it has no `Resize` with cubic interpolation or with `axes`. It ignores
+`antialias` and `keep_aspect_ratio_policy`, so ranges behind such a `Resize` are approximate.
 
 `excluded_layers` and `min_elements` select Conv weight initializers. Excluded Conv
 nodes receive no new local QDQ; they can still consume a quantized activation from
 a selected upstream Conv. A selected Conv output is quantized for all consumers.
-Its data input is quantized once, and other operators that read the same tensor get
-the quantized value too. Excluded Conv nodes, AveragePool and model outputs keep the
-FP32 value. Conv weights shared with a non-Conv use are rejected. `layer_bits` is
+Its data input is quantized once. Another operator that reads the same tensor gets
+the quantized value only if ONNX Runtime can then run more of the model on integers, as
+with an Add between quantized values. Everything else reads the FP32 value: model
+outputs, excluded Conv nodes, AveragePool and, for example, the last subtraction in a
+denoising model. Conv weights shared with a non-Conv use are rejected. `layer_bits` is
 exposed consistently but accepts only 8 in this path.
 
 Graph input/output names are preserved. Some models also list stored values as model inputs, so
@@ -158,7 +160,7 @@ import onnx, quantize_rs
 
 graph = onnx.shape_inference.infer_shapes(onnx.load("model.onnx")).graph
 size = {v.name: [d.dim_value for d in v.type.tensor_type.shape.dim][2:]
-        for v in [*graph.input, *graph.value_info]}
+        for v in [*graph.input, *graph.value_info, *graph.output]}
 convs = [n for n in graph.node if n.op_type == "Conv"]
 depthwise = lambda n: any(a.name == "group" and a.i > 1 for a in n.attribute)
 # Squeeze-and-excitation layers read a 1x1 image.
@@ -182,8 +184,9 @@ You can also set the method. Nothing is compared then, so calibration is faster:
   a full search and never return the full range.
 
 If two methods are almost equally good, another CPU or version may choose the other one. Set the
-method to get the same model everywhere. If the outputs cannot be compared, for example because
-the model returns only integers, calibration prints a warning and uses `percentile:99.99`.
+method to get the same model everywhere. A method that makes the model fail on your samples is left
+out, with a warning. If the outputs cannot be compared at all, for example because the model
+returns only integers, calibration prints a warning and uses `percentile:99.99`.
 
 In Python, `quantize_with_calibration` returns the errors. In Rust, leave
 `QuantConfig::calibration_method` at `None` and call `quantize_static_with_report`:
@@ -263,15 +266,20 @@ converted back for the ReLU and quantized again, and an Add after it stayed in F
 A ReLU stays in the model in these cases:
 
 - Another operator or a model output uses the value before the ReLU.
-- An AveragePool reads the output. It was much slower on integers, so it stays in FP32.
-- The ReLU does not follow a selected Conv, and an excluded Conv or a model output needs its
-  FP32 output.
+- An AveragePool reads the output, also behind a MaxPool or Dropout. It was much slower on
+  integers, so it stays in FP32.
+- The ReLU does not follow a selected Conv, and something reads its FP32 output, such as an
+  excluded Conv, a model output or an operator that cannot run on integers.
 
 The quantization now does the work of the ReLU. Do not deploy the model with a tool that strips
 the QDQ pairs and runs the rest in floating point.
 
-**Changed after 0.11.1:** earlier versions kept every ReLU, and only selected Conv nodes read
-the quantized value of a shared input.
+Every other Clip, such as one from -1 to 1 or one that limits the model input, is removed as well if
+nothing else reads its output and quantization cuts off the same values. The same applies to
+several ReLUs in a row. ONNX Runtime 1.22 often cannot open a model that keeps such nodes.
+
+**Changed after 0.11.1:** earlier versions kept every ReLU and Clip, and only selected Conv nodes
+read the quantized value of a shared input.
 
 ## MaxPool
 
@@ -282,6 +290,16 @@ floating point and back. See the [measurements](eval/VISION_EVALUATION.md#one-ra
 
 If a ReLU after the MaxPool was removed, the output keeps its own range, because that range
 replaces the ReLU.
+
+## AveragePool
+
+With `ceil_mode=1`, the last window of an AveragePool can end outside the image. A calibrated
+model averages only the pixels inside, like PyTorch. The FP32 model does the same in ONNX Runtime
+1.32. Version 1.24 also counts the pixels outside if the model has opset 18 or older and
+`count_include_pad=1`, so the two models can differ there at the border of the image.
+
+If such an AveragePool also has padding, ONNX Runtime can compute it wrongly on integers.
+Calibration then prints a warning.
 
 **Changed after 0.11.1:** earlier versions measured a separate range for the MaxPool output.
 

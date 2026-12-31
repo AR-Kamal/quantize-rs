@@ -1,8 +1,9 @@
-//! Removes ReLU nodes that the activation quantization after them makes redundant.
+//! Removes ReLU and Clip nodes that the activation quantization after them makes redundant.
 
 use super::{
     batch_norm::{count_uses, remove_nodes},
-    opset::constant_values,
+    readers::{averaging_nodes, QuantizedEdges},
+    replaced::{limits, makes_redundant, producers},
     OnnxModel,
 };
 use crate::onnx_proto::{GraphProto, NodeProto};
@@ -23,9 +24,9 @@ impl OnnxModel {
     /// the ReLU takes over the output name, so tensor names that remain keep their meaning
     /// once the caller has quantized every returned tensor with a range that starts at zero.
     ///
-    /// A ReLU stays if its input has other consumers or is a model output, or if its output is
-    /// read by AveragePool, which should not run on integers. After a node other than a
-    /// selected Conv it also stays if its output has to remain floating point.
+    /// A ReLU stays if its input has other consumers or is a model output, or if AveragePool
+    /// averages its output, which should not run on integers. After a node other than a selected
+    /// Conv it also stays if [`QuantizedEdges`] lets something read the FP32 value of its output.
     ///
     /// Expects a graph accepted by `calibration_plan` (no subgraphs or duplicate names).
     pub(crate) fn remove_redundant_relus(
@@ -55,58 +56,126 @@ fn plan(graph: &GraphProto, conv_weights: &HashSet<String>) -> Vec<Removal> {
     let selected = |n: &NodeProto| {
         n.op_type == "Conv" && n.input.get(1).is_some_and(|w| conv_weights.contains(w))
     };
-    let uses = count_uses(graph);
-    let mut producers = HashMap::new();
-    let mut quantized = HashSet::new();
-    let mut averaged = HashSet::new();
-    let mut float: HashSet<&str> = graph.output.iter().map(|o| o.name.as_str()).collect();
-    for (index, node) in graph.node.iter().enumerate() {
-        for (slot, output) in node.output.iter().enumerate() {
-            producers.insert(output.as_str(), (index, slot));
+    let mut removals = candidates(graph);
+    // Without its ReLU, a tensor only has its quantized value. Each ReLU that has to stay can
+    // change what is right for the others.
+    loop {
+        let after = without_relus(graph, &removals);
+        let edges = QuantizedEdges::new(&after, selected, &HashSet::new(), true);
+        let mut precise: HashSet<&String> = after.output.iter().map(|o| &o.name).collect();
+        for (index, node) in after.node.iter().enumerate() {
+            let inputs = node.input.iter().enumerate();
+            let reads = inputs.filter(|(slot, _)| !edges.reads.contains(&(index, *slot)));
+            precise.extend(reads.map(|(_, input)| input));
         }
-        let inputs = node.input.iter().map(String::as_str);
-        match node.op_type.as_str() {
-            "Conv" if selected(node) => quantized.extend(inputs.take(1)),
-            "Conv" => float.extend(inputs),
-            "AveragePool" => averaged.extend(inputs),
-            _ => {}
+        let before = removals.len();
+        removals.retain(|removal| {
+            let output = &graph.node[removal.relu].output[0];
+            let replaced = edges.inputs.contains(output) && !precise.contains(output);
+            edges.outputs.contains(output) || replaced
+        });
+        if removals.len() == before {
+            return removals;
         }
     }
-    let removal = |relu: usize, node: &NodeProto| {
-        let (input, output) = (node.input.first()?, node.output.first()?.as_str());
-        if !is_relu(graph, node) || uses.get(input) != Some(&1) {
+}
+
+/// ReLUs that could be removed if their output is quantized.
+fn candidates(graph: &GraphProto) -> Vec<Removal> {
+    let uses = count_uses(graph);
+    let mut producers = HashMap::new();
+    for (index, node) in graph.node.iter().enumerate() {
+        for (slot, output) in node.output.iter().enumerate() {
+            producers.insert(output, (index, slot));
+        }
+    }
+    let averaging = averaging_nodes(graph);
+    let averaged: HashSet<_> = averaging.iter().map(|&i| &graph.node[i].input[0]).collect();
+    let candidate = |relu: usize, node: &NodeProto| {
+        let (input, output) = (node.input.first()?, node.output.first()?);
+        if !is_relu(graph, node) || uses.get(input) != Some(&1) || averaged.contains(output) {
             return None;
         }
-        let &(producer, slot) = producers.get(input.as_str())?;
-        let before = &graph.node[producer];
-        let replaced = selected(before) || (quantized.contains(output) && !float.contains(output));
+        let &(producer, slot) = producers.get(input)?;
         // In a chain of ReLUs, only the first one can go: the others read its quantized output.
-        let chained = matches!(before.op_type.as_str(), "Relu" | "Clip");
-        (replaced && !chained && !averaged.contains(output)).then_some(Removal {
+        let chained = matches!(graph.node[producer].op_type.as_str(), "Relu" | "Clip");
+        (!chained).then_some(Removal {
             relu,
             producer,
             slot,
         })
     };
     let nodes = graph.node.iter().enumerate();
-    nodes.filter_map(|(i, n)| removal(i, n)).collect()
+    nodes.filter_map(|(i, n)| candidate(i, n)).collect()
+}
+
+/// Outline of the graph after the removals, without attributes and tensors.
+fn without_relus(graph: &GraphProto, removals: &[Removal]) -> GraphProto {
+    let outline = |node: &NodeProto| NodeProto {
+        op_type: node.op_type.clone(),
+        input: node.input.clone(),
+        output: node.output.clone(),
+        ..Default::default()
+    };
+    let mut nodes: Vec<_> = graph.node.iter().map(outline).collect();
+    for removal in removals {
+        let relu = std::mem::take(&mut nodes[removal.relu]);
+        nodes[removal.producer].output[removal.slot].clone_from(&relu.output[0]);
+    }
+    GraphProto {
+        node: nodes,
+        output: graph.output.clone(),
+        ..Default::default()
+    }
 }
 
 /// Relu, or a Clip from zero to a constant limit such as ReLU6.
 fn is_relu(graph: &GraphProto, node: &NodeProto) -> bool {
-    // No values if the limit is absent, None if it is not a constant.
-    let limit = |slot: usize| match node.input.get(slot) {
-        Some(name) if !name.is_empty() => constant_values(graph, name),
-        _ => Some(vec![]),
-    };
-    match node.op_type.as_str() {
-        "Relu" => true,
-        "Clip" => {
-            limit(1).is_some_and(|min| min == [0.0])
-                && limit(2).is_some_and(|max| max.iter().all(|&value| value > 0.0))
+    limits(graph, node).is_some_and(|(min, max)| min == 0.0 && max > 0.0)
+}
+
+/// Let QuantizeLinear read the value before the Clip and Relu nodes that it makes redundant, and
+/// remove those nodes.
+///
+/// ONNX Runtime does the same, but version 1.22 often cannot open the model afterwards: if a Clip
+/// reads a model input, and after an operator that runs on integers if there are several such nodes
+/// or if a limit lies less than half a step inside the range. A single Relu is safe and stays.
+pub(super) fn remove_redundant_clips(graph: &mut GraphProto) {
+    let uses = count_uses(graph);
+    let producers = producers(graph);
+    let mut sources = Vec::new();
+    let mut nodes = HashSet::new();
+    let mut released = HashSet::new();
+    for (index, quantize) in graph.node.iter().enumerate() {
+        if quantize.op_type != "QuantizeLinear" {
+            continue;
         }
-        _ => false,
+        let mut tensor = &quantize.input[0];
+        let mut between = Vec::new();
+        while let Some(&(position, node)) = producers.get(tensor.as_str()) {
+            let read_once = uses.get(tensor) == Some(&1);
+            if !read_once || !makes_redundant(quantize, graph, node, graph) {
+                break;
+            }
+            between.push((position, node));
+            tensor = &node.input[0];
+        }
+        let has_clip = between.iter().any(|(_, node)| node.op_type == "Clip");
+        if has_clip || between.len() > 1 {
+            sources.push((index, tensor.clone()));
+            for (position, node) in between {
+                nodes.insert(position);
+                released.extend(node.output.iter().chain(&node.input[1..]).cloned());
+            }
+        }
     }
+    if nodes.is_empty() {
+        return;
+    }
+    for (index, source) in sources {
+        graph.node[index].input[0] = source;
+    }
+    remove_nodes(graph, &nodes, released);
 }
 
 #[cfg(test)]
@@ -192,12 +261,59 @@ mod tests {
     fn relus_after_other_operators_go_if_a_selected_conv_reads_them() {
         let mut g = graph();
         g.node[0] = node("Add", &["X", "X"], "C");
-        g.node.push(node("Mul", &["R", "R"], "Z"));
         let (names, after) = remove(g.clone());
         assert_eq!(names, ["R"]);
         assert_eq!(after.node[0], node("Add", &["X", "X"], "R"));
         // Without that Conv nothing quantizes the output, so the ReLU is needed.
         assert_eq!(remove_for(g.clone(), &["W"]), (vec![], g));
+    }
+
+    #[test]
+    fn a_relu_stays_if_that_keeps_another_reader_precise() {
+        // Only the Conv gains from a quantized value, so the Mul would lose precision for nothing.
+        let mut g = graph();
+        g.node[0] = node("Sub", &["X", "mean"], "C");
+        g.node.push(node("Mul", &["R", "R"], "Z"));
+        assert_eq!(remove(g.clone()), (vec![], g));
+        // In ResNet, all readers of a sum get the quantized value, so that Add runs on integers.
+        let mut resnet = graph();
+        let block = |shortcut: &str, sum: &str, result: &str| {
+            let [a, b] = [format!("{sum}_a"), format!("{sum}_b")];
+            vec![
+                node("Conv", &[shortcut, "W"], &a),
+                node("Conv", &[&a, "V"], &b),
+                node("Add", &[shortcut, &b], sum),
+                node("Relu", &[sum], result),
+            ]
+        };
+        let blocks = [block("R", "S", "T"), block("T", "U", "V1")].concat();
+        resnet.node.splice(2.., blocks);
+        resnet.node.push(node("GlobalAveragePool", &["V1"], "Y"));
+        let mut names = remove(resnet.clone()).0;
+        assert_eq!(names, ["R", "T"], "nothing quantizes the last result");
+        resnet.node.push(node("Conv", &["V1", "W"], "Z"));
+        names = remove(resnet.clone()).0;
+        assert_eq!(names, ["R", "T", "V1"]);
+        resnet.node.push(node("Log", &["T"], "L"));
+        names = remove(resnet).0;
+        assert_eq!(names, ["R", "V1"]);
+    }
+
+    #[test]
+    fn relus_that_depend_on_each_other_stay_together() {
+        // The Add gains from the quantized `T` only if its own ReLU goes as well.
+        let mut g = graph();
+        g.node = vec![
+            node("Sub", &["X", "mean"], "C"),
+            node("Relu", &["C"], "T"),
+            node("Conv", &["T", "W"], "a"),
+            node("Add", &["T", "a"], "S"),
+            node("Relu", &["S"], "R"),
+            node("Conv", &["R", "V"], "Y"),
+        ];
+        assert_eq!(remove(g.clone()).0, ["R", "T"]);
+        g.node.push(node("Log", &["R"], "L"));
+        assert_eq!(remove(g.clone()), (vec![], g));
     }
 
     #[test]
@@ -207,6 +323,7 @@ mod tests {
         g.output.push(info("R"));
         g.node.push(node("Conv", &["R", "U"], "Z"));
         g.node.push(node("GlobalAveragePool", &["R"], "P"));
+        g.node.push(node("Log", &["R"], "L"));
         assert_eq!(remove(g).0, ["R"]);
     }
 
@@ -232,7 +349,7 @@ mod tests {
     #[test]
     fn keeps_relus_that_are_still_needed() {
         type Change = fn(&mut GraphProto);
-        let changes: [(&str, Change); 10] = [
+        let changes: [(&str, Change); 13] = [
             ("the value before it is a model output", |g| {
                 g.output.push(info("C"))
             }),
@@ -241,6 +358,15 @@ mod tests {
             }),
             ("AveragePool reads the result", |g| {
                 g.node.push(node("AveragePool", &["R"], "Z"))
+            }),
+            ("AveragePool reads the result behind Dropout", |g| {
+                g.node.push(node("Dropout", &["R"], "D"));
+                g.node.push(node("AveragePool", &["D"], "Z"));
+            }),
+            ("AveragePool reads the result behind MaxPool", |g| {
+                g.node.push(node("Identity", &["R"], "I"));
+                g.node.push(node("MaxPool", &["I"], "M"));
+                g.node.push(node("AveragePool", &["M"], "Z"));
             }),
             ("it follows the model input", |g| {
                 g.node.remove(0);
@@ -253,6 +379,10 @@ mod tests {
             ("an excluded Conv needs the floating-point value", |g| {
                 g.node[0].input[1] = "U".into();
                 g.node.push(node("Conv", &["R", "U"], "Z"));
+            }),
+            ("a logarithm needs the floating-point value", |g| {
+                g.node[0].input[1] = "U".into();
+                g.node.push(node("Log", &["R"], "Z"));
             }),
             ("Clip has no lower limit", |g| {
                 g.node[2].input[1].clear();
