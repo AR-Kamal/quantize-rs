@@ -1,7 +1,9 @@
 //! Restricted static INT8 Conv quantization. All mutations happen on a candidate
 //! model so validation or I/O errors leave the caller's model unchanged.
 
-use super::{batch_norm::f32_values, graph_builder::QdqWeightInput, OnnxModel, WeightTensor};
+use super::{
+    batch_norm::f32_values, graph_builder::QdqWeightInput, opset, OnnxModel, WeightTensor,
+};
 use crate::calibration::{
     methods::{ActivationType, CalibrationMethod},
     stats::{calculate_optimal_range_from_stats, ActivationStats},
@@ -30,12 +32,29 @@ pub(crate) struct Activations<'a> {
     pub(crate) share: bool,
 }
 
+/// Opset of calibrated models, unless the source is newer. Per-channel weights need it.
+const CALIBRATION_OPSET: i64 = 13;
+
 impl OnnxModel {
     /// Sample shape for static Conv calibration (excluding batch).
     ///
-    /// Requires one FP32 input with fixed positive NCHW dimensions and batch 1.
-    /// Dynamic shapes and multiple inputs are deliberately rejected.
+    /// Requires one FP32 NCHW input with batch size 1 or an open batch size, and fixed positive
+    /// sizes otherwise. A model that leaves other sizes open can be calibrated too, but only the
+    /// samples decide their shape, so this returns an error.
     pub fn calibration_sample_shape(&self) -> Result<Vec<usize>> {
+        let sizes: Option<Vec<usize>> = self.calibration_input_sizes()?.into_iter().collect();
+        let shape = sizes.ok_or_else(|| {
+            unsupported("the model accepts several image sizes, so it has no fixed sample shape")
+        })?;
+        shape
+            .iter()
+            .try_fold(1usize, |n, d| n.checked_mul(*d))
+            .ok_or_else(|| unsupported("input shape overflows usize"))?;
+        Ok(shape)
+    }
+
+    /// Channels, height and width of the model input, with `None` for a size it leaves open.
+    pub(crate) fn calibration_input_sizes(&self) -> Result<Vec<Option<usize>>> {
         let graph = self
             .proto
             .graph
@@ -66,49 +85,83 @@ impl OnnxModel {
         let dims = tensor
             .shape
             .as_ref()
-            .ok_or_else(|| unsupported("calibration requires a fixed NCHW input shape"))?;
-        let shape: Option<Vec<usize>> = dims
-            .dim
-            .iter()
-            .map(|d| match d.value {
-                Some(tensor_shape_proto::dimension::Value::DimValue(n)) if n > 0 => {
-                    usize::try_from(n).ok()
-                }
+            .ok_or_else(|| unsupported("calibration requires an NCHW input shape"))?;
+        let mut sizes = Vec::new();
+        for dim in &dims.dim {
+            sizes.push(match dim.value {
+                // ONNX Runtime and tract also read a negative size as open.
+                Some(tensor_shape_proto::dimension::Value::DimValue(n)) if n >= 0 => Some(
+                    usize::try_from(n).map_err(|_| unsupported("input size overflows usize"))?,
+                ),
                 _ => None,
-            })
-            .collect();
-        let shape = shape.ok_or_else(|| {
-            unsupported(
-                "calibration requires fixed positive NCHW dimensions; export a fixed-shape model",
-            )
-        })?;
-        if shape.len() != 4 || shape[0] != 1 {
+            });
+        }
+        if sizes.len() != 4 || sizes[0].is_some_and(|batch| batch != 1) {
             return Err(unsupported(
-                "static Conv calibration requires NCHW input with batch size 1",
+                "static Conv calibration requires NCHW input with batch size 1 or an open batch size",
             ));
         }
-        shape
-            .iter()
-            .try_fold(1usize, |n, d| n.checked_mul(*d))
-            .ok_or_else(|| unsupported("input shape overflows usize"))?;
-        Ok(shape[1..].to_vec())
+        if sizes.contains(&Some(0)) {
+            return Err(unsupported("the model input has a size of zero"));
+        }
+        // Many exports leave the number of channels open, but the first Conv determines it.
+        if sizes[1].is_none() {
+            let reads_input =
+                |n: &&NodeProto| n.op_type == "Conv" && n.input.first() == Some(&inputs[0].name);
+            let conv = graph.node.iter().find(reads_input);
+            let weight = conv.and_then(|n| n.input.get(1));
+            let weight = graph
+                .initializer
+                .iter()
+                .find(|t| Some(&t.name) == weight)
+                .and_then(|t| t.dims.get(1));
+            let groups = conv
+                .and_then(|n| n.attribute.iter().find(|a| a.name == "group"))
+                .map_or(1, |a| a.i);
+            sizes[1] = weight
+                .and_then(|channels| channels.checked_mul(groups))
+                .and_then(|channels| usize::try_from(channels).ok());
+        }
+        Ok(sizes.split_off(1))
     }
 
+    /// Convert an older model to the opset that the rest of calibration expects. Returns whether
+    /// it changed, so that inference has to use this model instead of its file.
+    pub(crate) fn convert_for_calibration(&mut self) -> Result<bool> {
+        let opset = opset::opset_version(&self.proto);
+        if opset >= CALIBRATION_OPSET {
+            return Ok(false);
+        }
+        if opset < opset::OLDEST_CONVERTIBLE {
+            return Err(unsupported(format!(
+                "static Conv calibration requires opset >= {}, but the model has {opset}; \
+                 export it again at opset {CALIBRATION_OPSET} or newer",
+                opset::OLDEST_CONVERTIBLE
+            )));
+        }
+        opset::ensure_opset_version(&mut self.proto, CALIBRATION_OPSET)?;
+        Ok(true)
+    }
+
+    /// Encode the model for inference.
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        self.proto.encode_to_vec()
+    }
+
+    /// The Conv weights to quantize and the tensors to measure.
+    ///
+    /// Expects a model after [`Self::convert_for_calibration`].
     pub(crate) fn calibration_plan(
         &self,
         config: &QuantConfig,
     ) -> Result<(Vec<WeightTensor>, Vec<String>)> {
-        self.calibration_sample_shape()?;
+        self.calibration_input_sizes()?;
         if config.bits != 8 || config.layer_bits.values().any(|b| *b != 8) {
             return Err(unsupported("static activation quantization supports INT8 only; use quantize for INT4 or mixed precision"));
         }
-        if self.info().opset_version < 13 {
-            return Err(unsupported(
-                "static Conv calibration requires opset >= 13; convert the source model first",
-            ));
-        }
-        if self.dropped.any() || self.count_external_data_initializers() > 0 {
-            return Err(unsupported("static calibration requires inline tensors and preserved ONNX sections (no local functions, sparse initializers or training_info)"));
+        self.require_inline_tensors()?;
+        if self.dropped.any() {
+            return Err(unsupported("static calibration requires preserved ONNX sections (no local functions, sparse initializers or training_info)"));
         }
         let graph = self
             .proto
@@ -325,6 +378,10 @@ impl OnnxModel {
     }
 
     /// A copy with QDQ pairs on the activations of the selected operators. Weights stay FP32.
+    ///
+    /// Initializers that are listed as model inputs too become plain constants. The measured
+    /// ranges belong to their values, so callers must not replace them. And ONNX Runtime 1.22
+    /// ignores the bias of an integer Conv with symmetric weights unless the bias is a constant.
     fn with_activation_qdq(
         &self,
         weights: &[QdqWeightInput],
@@ -340,6 +397,8 @@ impl OnnxModel {
             .graph
             .as_mut()
             .ok_or_else(|| unsupported("model has no graph"))?;
+        let constants: HashSet<_> = graph.initializer.iter().map(|t| t.name.as_str()).collect();
+        graph.input.retain(|i| !constants.contains(i.name.as_str()));
         let weight_names: HashSet<_> = weights.iter().map(|w| w.original_name.as_str()).collect();
         let selected = |n: &NodeProto| {
             operators.contains(&n.op_type.as_str())

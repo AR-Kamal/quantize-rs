@@ -321,8 +321,7 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
         / original_file_size.max(1) as f64
         * 100.0;
     let compression = original_size as f32 / quantized_size.max(1) as f32;
-    // QDQ adds one DequantizeLinear per quantized weight and removes the
-    // weight from `graph.input` (when it appeared there).  Compare against
+    // QDQ adds one DequantizeLinear per quantized weight.  Compare against
     // the expected post-transform shape, not the pre-transform shape.
     let num_dq_nodes = quantized_model.count_nodes_by_op("DequantizeLinear");
     let num_q_nodes = quantized_model.count_nodes_by_op("QuantizeLinear");
@@ -334,16 +333,8 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
     } else {
         original_info.num_nodes
     };
-    let expected_quantized_inputs = if is_qdq {
-        original_info
-            .inputs
-            .len()
-            .saturating_sub(quantized_weight_info.len() + removed.inputs())
-    } else {
-        original_info.inputs.len()
-    };
     let structure_match = quantized_info.num_nodes == expected_quantized_nodes
-        && quantized_info.inputs.len() >= expected_quantized_inputs
+        && quantized_model.required_inputs() == original_model.required_inputs()
         && original_info.outputs.len() == quantized_info.outputs.len();
 
     if json_mode {
@@ -475,12 +466,6 @@ impl RemovedNodes {
 
     fn total(&self) -> usize {
         self.batch_norms + self.relus + self.clips + self.constants
-    }
-
-    /// Graph inputs that can disappear with them, because older models also list constants
-    /// there: scale, B, mean and variance, or both Clip limits.
-    fn inputs(&self) -> usize {
-        4 * self.batch_norms + 2 * self.clips
     }
 }
 
@@ -722,31 +707,18 @@ pub fn validate(
         validation_passed = false;
     }
 
-    // QDQ removes weight names from graph.input to avoid "duplicate definition"
-    if is_qdq {
-        let expected_inputs = original_info
-            .inputs
-            .len()
-            .saturating_sub(quantized_weight_info.len() + removed.inputs());
-        if quantized_info.inputs.len() >= expected_inputs {
-            phuman!(
-                "✓ Input count: {} (weight inputs removed for QDQ)",
-                quantized_info.inputs.len()
-            );
-        } else {
-            phuman!(
-                "⚠  Input count: {} (expected >= {})",
-                quantized_info.inputs.len(),
-                expected_inputs
-            );
-        }
-    } else if original_info.inputs.len() == quantized_info.inputs.len() {
-        phuman!("✓ Input count matches: {}", original_info.inputs.len());
+    // Older models also list weights as inputs, and quantization may drop those.
+    let (original_inputs, quantized_inputs) = (
+        original_model.required_inputs(),
+        quantized_model.required_inputs(),
+    );
+    if original_inputs == quantized_inputs {
+        phuman!("✓ Input count matches: {}", original_inputs.len());
     } else {
         phuman!(
-            "✗ Input count mismatch: {} vs {}",
-            original_info.inputs.len(),
-            quantized_info.inputs.len()
+            "✗ Inputs differ: {} vs {}",
+            original_inputs.join(", "),
+            quantized_inputs.join(", ")
         );
         validation_passed = false;
     }

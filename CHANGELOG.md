@@ -39,6 +39,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which reduced the loss from 26 and 66 points to 1.3 and 1.7.
 - `--method auto` (CLI) and `method="auto"` (Python), which are the new defaults, and
   `quantize_static_with_report` and `CalibrationReport` (Rust).
+- Static Conv calibration accepts models with an open batch size, number of channels, height or
+  width, such as PyTorch exports with `dynamic_axes`. It uses the shape of the samples, and the
+  saved model keeps the open sizes. See [input sizes](CALIBRATION.md#input-sizes).
+- Static Conv calibration accepts models at opset 7 to 12 and saves them at opset 13. See
+  [older opsets](CALIBRATION.md#older-opsets).
+- `OnnxModel::required_inputs` (Rust): the model inputs without a stored value.
+
+### Fixed
+
+- Calibrated models lost accuracy in ONNX Runtime if the source also listed its weights as model
+  inputs, as older exporters did. ONNX Runtime 1.22 ignores the bias of an integer Conv that is
+  not a constant, which raised the output error of SqueezeNet from 6.1% to 18.8%. Such weights are
+  now constants in the calibrated model. 0.11.0 and 0.11.1 are affected; calibrate such models
+  again.
+- Activation ranges behind a `Resize` with linear interpolation were too wide, because tract
+  extrapolates at the border of the image. PyTorch writes this operator for bilinear upsampling
+  with its default `align_corners=False`, as segmentation models do. In a published matting
+  model, 8 of 69 ranges were wrong, by up to 47%. From opset 19 on, ranges behind an `AveragePool`
+  with `ceil_mode` and `count_include_pad` could be wrong, too.
+- A `Resize` with `pytorch_half_pixel`, which PyTorch wrote for older opsets, no longer stops
+  calibration.
+- `validate` and `benchmark` compare the inputs that a user has to provide, and `validate` fails if
+  they differ. Before, they also counted weights that are listed as inputs.
+- Errors about weights in a separate file say how to put them into the model. PyTorch's newer
+  exporter writes such a file by default.
+- Errors during calibration name their cause. The warning about an opset that is newer than tract
+  was tested with appears once and says what to do.
 
 ## [0.11.1] - 2026-12-26
 

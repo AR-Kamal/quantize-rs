@@ -36,7 +36,7 @@ Iterates over multiple model files and quantizes each one using the same model-a
 ### `activation_calibration.rs`
 
 Static INT8 Conv calibration using representative `.npy` samples. Requires
-opset >= 13 and one fixed FP32 NCHW input with batch 1. Weights use their own
+one FP32 NCHW input with batch size 1 or an open batch size. Weights use their own
 ranges, and activation QDQ uses observed tensor statistics. Prints how far each
 compared calibration method is from the FP32 model. Accepts `--model`,
 `--calibration-data`, `--output`, `--bits 8`, and `--per-tensor`. Missing data is

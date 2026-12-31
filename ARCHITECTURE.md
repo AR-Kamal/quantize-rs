@@ -22,6 +22,7 @@ See [CALIBRATION.md](CALIBRATION.md) for its precise restrictions and migration.
 | `src/calibration/static_quantization.rs` | Public `quantize_static` orchestration, dataset validation and automatic choice of the range method |
 | `src/calibration/output_error.rs` | Difference between the outputs of a quantized model and its FP32 source, measured with tract |
 | `src/calibration/inference.rs` | tract inference, original tensor labels and activation statistics collection |
+| `src/calibration/resize.rs` | Linear `Resize` for tract, computed as in ONNX Runtime |
 | `src/calibration/stats.rs` | Histograms and MinMax/Percentile/Entropy/MSE range optimization |
 | `src/calibration/mod.rs` | FP32 sample datasets, `.npy` and optional safetensors input |
 | `src/config.rs` | YAML/TOML weight-only configurations |
@@ -56,7 +57,8 @@ rank-based/axis-0 behavior. See [the operator policy](OPERATOR_QUANTIZATION.md).
 
 ```text
 quantize_static(input_path, output_path, dataset, config)
-  -> validate fixed single FP32 NCHW input and representative finite samples
+  -> validate the single FP32 NCHW input and representative finite samples
+  -> convert_for_calibration: raise opset 7 to 12 to 13; inference then uses this copy, not the file
   -> calibration_plan: select supported Conv weights
   -> fold_batch_norm and remove_redundant_relus: simplify the graph around these Conv nodes
   -> calibration_plan: updated weights and their tensor edges
@@ -68,6 +70,11 @@ quantize_static(input_path, output_path, dataset, config)
   -> save_calibrated: build candidate model with activation QDQ
   -> validate connectivity, insert weight DQ, reuse atomic writer
 ```
+
+`Source` in `src/calibration/inference.rs` is the FP32 model that inference reads: the input
+file, or the encoded model if its opset was raised. `fix_input_shape` in the same file gives the
+sizes that the model input leaves open the values of the samples. Only the copy for inference
+changes, so the saved model stays flexible.
 
 tract does not label source outlets automatically, so the estimator explicitly
 labels them using original input names. Computational tensor labels are resolved
@@ -142,7 +149,7 @@ memory optimization.
 
 Unsupported external data and unpreserved sections are errors in static
 calibration. The older weight-only save path retains its warning-based behavior.
-The static path requires opset >= 13 rather than attempting broad version migration.
+The Conv path converts older models with `onnx_utils/opset.rs`; the matrix path requires opset 13.
 
 ## Validation
 
@@ -157,7 +164,8 @@ operators explicitly. The Conv entry point still selects Conv only. See
   calibrated-weight calls.
 - `tests/static_calibration.rs` runs actual tract inference on generated graphs;
   it checks dataset sensitivity, weight independence, per-channel settings, the automatic
-  choice of a method, filtering, shared edges, naming collisions and failure preservation.
+  choice of a method, open input sizes, older opsets, filtering, shared edges, naming collisions
+  and failure preservation.
 - `tests/operator_selection.rs` covers weight roles, inferred axes, sharing,
   filters and mixed-bit propagation; `eval/operator_axes_smoke_test.py` checks
   MatMul/Gemm serialization, ONNX Runtime optimization parity and Python routing.
@@ -170,7 +178,8 @@ operators explicitly. The Conv entry point still selects Conv only. See
   schemas and fails if an operator that changed has no test.
 - `eval/calibration_smoke_test.py` checks static Conv output accuracy on held-out
   synthetic samples with ORT optimizations enabled and disabled, all four range
-  methods, CLI reports and Python API parity. It also measures the reported output errors in ORT.
+  methods, CLI reports and Python API parity. It also measures the reported output errors in ORT,
+  and runs models with open sizes on other batch and image sizes, at several opsets.
 - `eval/cnn_evaluation.py` compares all three variants on labeled image data.
   The MNIST preset uses 1,000 training examples and all 10,000 held-out test images.
   See [the evaluation report](eval/CNN_EVALUATION.md) for results and limitations.

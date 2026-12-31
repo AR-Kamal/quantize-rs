@@ -181,10 +181,7 @@ impl OnnxModel {
             if init.data_location == tensor_proto::DataLocation::External as i32
                 || !init.external_data.is_empty()
             {
-                return Err(unsupported(
-                    &init.name,
-                    "only inline FP32 weight data is supported",
-                ));
+                return Err(super::external_weight_error(&init.name));
             }
             let data: Vec<f32> = if init.raw_data.is_empty() {
                 if init.float_data.len() != elements {

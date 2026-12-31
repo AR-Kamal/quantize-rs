@@ -26,14 +26,17 @@ quantization. The existing static activation entry points retain the Conv-only
 contract below. A separate experimental [matrix activation path](MATRIX_CALIBRATION.md)
 now supports fixed FP32 `[1,K]` inputs through Rust and CLI.
 
-- One FP32 model input with fixed positive NCHW dimensions and batch size 1.
-- ONNX default-domain opset >= 13. Convert older models before calibration.
+- One FP32 model input in NCHW layout with batch size 1 or an open batch size. Channels, height
+  and width may be open too. See [input sizes](#input-sizes).
+- ONNX default-domain opset >= 7. Models below 13 are [converted](#older-opsets) to 13.
 - BatchNormalization after a selected Conv is [merged](#batchnormalization) with
   per-channel weights.
 - A ReLU or ReLU6 whose output is quantized next is [replaced](#relu-and-relu6) by that
   quantization.
-- Inline FP32 Conv weights. Weight quantization may be per-tensor or axis-0
-  per-channel, symmetric or asymmetric. Per-channel weights are always symmetric. Other operator weights stay FP32.
+- FP32 Conv weights inside the ONNX file, not in
+  [a separate one](README.md#runtime-compatibility-and-limitations). Weight quantization may be
+  per-tensor or axis-0 per-channel, symmetric or asymmetric. Per-channel weights are always
+  symmetric. Other operator weights stay FP32.
 - Scalar asymmetric UINT8 activation quantization, or INT8 on request. Zero is included in
   each range. `symmetric` controls weights only, and weights are always INT8.
   See [activation type](#activation-type).
@@ -42,10 +45,11 @@ now supports fixed FP32 `[1,K]` inputs through Rust and CLI.
 - Nonempty, finite representative FP32 samples matching the model input without
   its batch dimension: dataset shape `[samples, C, H, W]`.
 
-INT4, mixed-bit overrides, multiple/dynamic/non-image inputs, custom domains,
-subgraphs, existing QDQ graphs, external tensors and sections the schema cannot
-preserve are rejected. tract operator support also limits otherwise eligible
-graphs. A different backend or automatic shape guessing is not part of this change.
+INT4, mixed-bit overrides, multiple or non-image inputs, a fixed batch size other than 1,
+custom domains, subgraphs, existing QDQ graphs, weights in a separate file and sections the schema
+cannot preserve are rejected. tract operator support also limits otherwise eligible
+graphs: for example, it has no `Resize` with cubic interpolation. It ignores `antialias` in
+`Resize`, so ranges behind such a `Resize` are approximate.
 
 `excluded_layers` and `min_elements` select Conv weight initializers. Excluded Conv
 nodes receive no new local QDQ; they can still consume a quantized activation from
@@ -55,7 +59,8 @@ the quantized value too. Excluded Conv nodes, AveragePool and model outputs keep
 FP32 value. Conv weights shared with a non-Conv use are rejected. `layer_bits` is
 exposed consistently but accepts only 8 in this path.
 
-Graph input/output names are preserved. QDQ nodes appear before their consumers;
+Graph input/output names are preserved. Weights that are listed as model inputs too, as older
+exporters did, become constants. QDQ nodes appear before their consumers;
 generated activation names avoid graph and weight-QDQ names. Dropout is treated as a
 pass-through during calibration, unless it may run in training mode or its mask is used, and
 stays in the saved model. Transform validation
@@ -121,9 +126,12 @@ Using percentile:99.99
 ```
 
 The output error is the size of the difference between the quantized and the FP32 outputs,
-relative to the FP32 outputs (L2 norms), averaged over the samples. Use it to compare methods for
-one model. It is not a loss of accuracy: the MobileNetV2 above lost less than one point of top-1
-accuracy. Always measure accuracy on held-out data.
+relative to the FP32 outputs (L2 norms), averaged over the samples. A sample counts at most 100%,
+so that one with an almost empty output, such as a mask without an object, cannot outweigh the
+others. Use the output error to compare methods for one model. It is not a loss of accuracy: the
+MobileNetV2 above lost less than one point of top-1 accuracy. Always measure accuracy on held-out
+data. That matters most for object detectors: box coordinates in pixels are so much larger than
+scores that the output error hardly shows an error in the scores.
 
 ### If the output error is high
 
@@ -261,6 +269,31 @@ the QDQ pairs and runs the rest in floating point.
 
 **Changed after 0.11.1:** earlier versions kept every ReLU, and only selected Conv nodes read
 the quantized value of a shared input.
+
+## Input sizes
+
+A model may leave its batch size, channels, height or width open, as PyTorch exports with
+`dynamic_axes` or `dynamic_shapes` do. Calibration runs the model with the shape of the samples
+and a batch size of 1. The saved model keeps every open size, so it still accepts other batch and
+image sizes.
+
+All samples in the file have the same shape. Use the image size that the model will see most:
+activation ranges are measured at that size and are not checked at others. Sizes that the model
+does fix must match the samples.
+
+A fixed batch size other than 1 is rejected. Export the model again with batch size 1 or an open
+batch size.
+
+**Changed after 0.11.1:** earlier versions required fixed sizes.
+
+## Older opsets
+
+Models at opset 7 to 12 are converted to opset 13 in memory, before anything is measured, and
+saved at opset 13. The input file does not change. The conversion is the one that weight-only
+quantization uses; [its limits](OPERATOR_QUANTIZATION.md#older-opsets) apply here too, and a model
+that cannot be converted returns an error.
+
+**Changed after 0.11.1:** earlier versions required opset 13.
 
 ## Migration from v0.9
 

@@ -58,7 +58,8 @@ The policy follows [ONNX MatMul](https://onnx.ai/onnx/operators/onnx__MatMul.htm
 
 Saving raises the model's opset when the quantized weights need it: to 10 for
 per-tensor weights, 13 for per-channel weights and 21 for native INT4. ONNX changed
-some operators along the way, so saving converts them too:
+some operators along the way, so saving converts them too. Conv calibration does the same
+before it runs the model, always to opset 13 or newer.
 
 - Attributes that became inputs, such as the axes of ReduceMean, Squeeze and
   Unsqueeze, the limits of Clip, and the settings of Slice, Pad, Split and TopK.

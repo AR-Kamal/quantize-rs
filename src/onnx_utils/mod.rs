@@ -26,6 +26,7 @@ use crate::onnx_proto::{
     tensor_proto, tensor_shape_proto, type_proto, ModelProto, StringStringEntryProto,
 };
 use prost::Message;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 
@@ -57,6 +58,17 @@ pub struct OnnxModel {
     /// is re-encoded on save (see [`dropped_scan`]).  Populated at load time;
     /// `Default` (all-zero) for any other construction path.
     dropped: DroppedSections,
+}
+
+/// Newer PyTorch versions write weights to a separate file by default.
+fn external_weight_error(name: &str) -> QuantizeError {
+    QuantizeError::UnsupportedConfig {
+        reason: format!(
+            "the weight '{name}' is stored in a separate file; save the model as one file first, \
+             with external_data=False in torch.onnx.export or with \
+             onnx.save(onnx.load(path), new_path) in Python"
+        ),
+    }
 }
 
 /// Count of ONNX wire-format sections that round-tripping through the vendored
@@ -494,6 +506,16 @@ impl OnnxModel {
             .count()
     }
 
+    /// Refuse models that keep weights outside the ONNX file.
+    fn require_inline_tensors(&self) -> Result<()> {
+        let external = tensor_proto::DataLocation::External as i32;
+        let mut tensors = self.proto.graph.iter().flat_map(|g| &g.initializer);
+        match tensors.find(|t| t.data_location == external) {
+            Some(tensor) => Err(external_weight_error(&tensor.name)),
+            None => Ok(()),
+        }
+    }
+
     /// Extract the quantizable FP32 weight tensors from the model's initializers.
     ///
     /// Only **rank-≥2** tensors are returned.  Rank-0/1 initializers — biases,
@@ -581,6 +603,18 @@ impl OnnxModel {
         }
 
         weights
+    }
+
+    /// Names of the inputs that a caller has to provide.
+    ///
+    /// Older models list their weights in [`ModelInfo::inputs`] too. Those are left out here.
+    pub fn required_inputs(&self) -> Vec<String> {
+        let Some(graph) = &self.proto.graph else {
+            return Vec::new();
+        };
+        let weights: HashSet<_> = graph.initializer.iter().map(|t| &t.name).collect();
+        let inputs = graph.input.iter().map(|i| &i.name);
+        inputs.filter(|i| !weights.contains(i)).cloned().collect()
     }
 
     /// Count standard-domain nodes of an operator type, including activation QDQ.

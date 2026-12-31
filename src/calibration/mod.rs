@@ -14,6 +14,8 @@ pub mod inference;
 #[cfg(feature = "calibration")]
 mod output_error;
 #[cfg(feature = "calibration")]
+mod resize;
+#[cfg(feature = "calibration")]
 mod static_quantization;
 #[cfg(feature = "calibration")]
 pub use static_quantization::{

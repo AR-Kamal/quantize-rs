@@ -78,7 +78,9 @@ def quantize_with_calibration(
 ) -> CalibrationReport:
     """Static INT8 Conv activation QDQ with representative .npy data.
 
-    Requires one fixed FP32 NCHW input, batch 1 and opset >= 13.
+    Requires one FP32 NCHW input with batch size 1 or an open batch size.
+    Other input sizes may be open too: calibration uses those of the samples,
+    and the saved model keeps them open. Opset 7 to 12 is converted to 13.
     Weights use their own ranges. Only selected Conv boundaries receive QDQ.
     A ReLU or ReLU6 whose output is quantized next is replaced by that QDQ.
     INT4/native_int4 and missing calibration_data are rejected. num_samples is

@@ -169,11 +169,11 @@ error is the one that calibration reports.
 | MobileNetV3-Large (V1) | 87.96% | -1.45 | -1.45 [-2.40, -0.50] | `percentile:99.99` | 20% |
 | MobileNetV3-Large (V2) | 80.99% | -4.46 | -4.46 [-5.51, -3.41] | `percentile:99.99` | 46% |
 | MobileNetV3-Small | 77.90% | -65.94 | -65.94 [-67.78, -64.10] | `percentile:99.99` | 79% |
-| EfficientNet-B0 | 86.36% | -26.10 | -26.10 [-27.96, -24.23] | `percentile:99.99` | 87% |
+| EfficientNet-B0 | 86.36% | -26.10 | -26.10 [-27.96, -24.23] | `percentile:99.99` | 82% |
 
 - **The output error shows which models work.** Of all 19 models, 16 had an output error of up to
   20% and lost at most 1.5 points. The others lost 4.5 points (46%), 66 points (79%) and 26 points
-  (87%). Counting every method and the variants below, 50 of the 51 cases under 30% lost less than
+  (82%). Counting every method and the variants below, 50 of the 51 cases under 30% lost less than
   2 points, and all 10 cases above it lost more than 3. The exception lost 4.4 points at 24%.
 - **No method was always best**, but one of the three was for every model that works. Clipping
   more (`percentile:99.95` or `percentile:99.9`, tested on images 500 to 1,299) only reduced the

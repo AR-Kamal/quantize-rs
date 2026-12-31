@@ -94,6 +94,79 @@ def build_relu_model(path, pool=False):
     onnx.save(model, path)
 
 
+def build_exported_model(path, opset, open_sizes=False):
+    """Conv -> ReLU6 -> Dropout -> Conv -> flatten, written the way exporters did for this opset.
+
+    open_sizes leaves batch, height and width open and records an inner shape with the same names.
+    """
+    rng = np.random.default_rng(78)
+    tensors = [numpy_helper.from_array(rng.normal(0, 0.5, shape).astype(np.float32), name)
+               for name, shape in [("w0", (4, 3, 3, 3)), ("b0", 4), ("w1", (2, 4, 1, 1)), ("b1", 2)]]
+    tensors += [numpy_helper.from_array(np.int64(0), "first"), numpy_helper.from_array(np.int64([-1]), "rest")]
+
+    def with_settings(op, value, output, since, **settings):
+        """Attributes that became inputs at opset `since`."""
+        if opset < since:
+            return helper.make_node(op, [value], [output], **{k: v.tolist() for k, v in settings.items()})
+        tensors.extend(numpy_helper.from_array(v, f"{output}_{k}") for k, v in settings.items())
+        return helper.make_node(op, [value, *(f"{output}_{k}" for k in settings)], [output])
+
+    nodes = [helper.make_node("Conv", ["X", "w0", "b0"], ["c0"], kernel_shape=[3, 3], pads=[1] * 4),
+             with_settings("Clip", "c0", "r", 11, min=np.float32(0), max=np.float32(6)),
+             with_settings("Dropout", "r", "d", 12, ratio=np.float32(0.5)),
+             helper.make_node("Conv", ["d", "w1", "b1"], ["c1"], kernel_shape=[1, 1]),
+             helper.make_node("Shape", ["c1"], ["shape"]), helper.make_node("Gather", ["shape", "first"], ["n"]),
+             with_settings("Unsqueeze", "n", "batch", 13, axes=np.int64([0])),
+             helper.make_node("Concat", ["batch", "rest"], ["target"], axis=0), helper.make_node("Reshape", ["c1", "target"], ["Y"])]
+    sizes = ["N", 3, "height", "width"] if open_sizes else [1, 3, 8, 8]
+    inputs = [helper.make_tensor_value_info("X", TensorProto.FLOAT, sizes)]
+    if opset < 9:  # IR version 3 requires this.
+        inputs += [helper.make_tensor_value_info(t.name, t.data_type, t.dims) for t in tensors]
+    graph = helper.make_graph(nodes, "exported_smoke", inputs, [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [sizes[0], "values"])],
+                              tensors, value_info=[helper.make_tensor_value_info("c1", TensorProto.FLOAT, [sizes[0], 2, *sizes[2:]])])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    model.ir_version = 3 if opset < 9 else 8
+    onnx.checker.check_model(model, full_check=True)
+    onnx.save(model, path)
+
+
+def build_resampling_model(path, opset):
+    """Conv nodes behind operators that calibration has to compute like ONNX Runtime. Returns the tensors they read."""
+    rng = np.random.default_rng(79)
+    tensors = [numpy_helper.from_array(rng.normal(0, 0.5, shape).astype(np.float32), name) for name, shape in [("w0", (4, 3, 3, 3)), ("w1", (2, 4, 1, 1))]]
+    tensors += [numpy_helper.from_array(np.float32([1, 1, 2, 2]), "factors"), numpy_helper.from_array(np.int64([1, 4, 13, 3]), "sizes"),
+                numpy_helper.from_array(np.float32([]), "empty")]
+    linear = [("half_pixel", ["", "factors"]), ("half_pixel", ["", "", "sizes"]), ("pytorch_half_pixel", ["", "", "sizes"]),
+              ("align_corners", ["", "", "sizes"]), ("asymmetric", ["", "factors"])]
+    nodes = [helper.make_node("Resize", ["c0", *inputs], [f"r{i}"], mode="linear", coordinate_transformation_mode=mode)
+             for i, (mode, inputs) in enumerate(linear)]
+    # PyTorch wrote empty tensors for the inputs that it does not use.
+    nodes += [helper.make_node("Resize", ["c0", "empty", "empty", "sizes"], ["r5"], mode="nearest", coordinate_transformation_mode="asymmetric", nearest_mode="floor"),
+              helper.make_node("AveragePool", ["c0"], ["r6"], kernel_shape=[3, 3], strides=[3, 3], ceil_mode=1, count_include_pad=1)]
+    names = [n.output[0] for n in nodes]
+    nodes = [helper.make_node("Conv", ["X", "w0"], ["c0"], kernel_shape=[3, 3], pads=[1] * 4), *nodes,
+             *(helper.make_node("Conv", [name, "w1"], [f"y_{name}"], name=f"after_{name}", kernel_shape=[1, 1]) for name in names)]
+    graph = helper.make_graph(nodes, "resampling_smoke", [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 3, 8, 8])],
+                              [helper.make_tensor_value_info(f"y_{name}", TensorProto.FLOAT, None) for name in names], tensors)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    model.ir_version = 8
+    onnx.save(model, path)
+    return names
+
+
+def check_ranges(src, dst, tensors, samples):
+    """With minmax, each Conv input must have the range that ONNX Runtime finds."""
+    source, graph = onnx.load(src), onnx.load(dst).graph
+    source.graph.output.extend(onnx.ValueInfoProto(name=name) for name in tensors)
+    reference = ort.InferenceSession(source.SerializeToString(), providers=["CPUExecutionProvider"])
+    values = [reference.run(tensors, {"X": s[None]}) for s in samples]
+    scales = {n.output[0]: numpy_helper.to_array(next(t for t in graph.initializer if t.name == n.input[1])) for n in graph.node if n.op_type == "DequantizeLinear"}
+    for i, name in enumerate(tensors):
+        expected = (max(0, *(v[i].max() for v in values)) - min(0, *(v[i].min() for v in values))) / 255
+        actual = next(scales[n.input[0]] for n in graph.node if n.name == f"after_{name}")
+        assert abs(actual / expected - 1) < 1e-4, (dst.name, name, float(actual), float(expected))
+
+
 def check_removed_relus(src, dst, samples, expected):
     """Putting the removed Relu and Clip nodes back before their QuantizeLinear must not change any output bit."""
     source, model = onnx.load(src).graph, onnx.load(dst)
@@ -307,6 +380,41 @@ def main():
         assert not {"Conv", "Add", "Relu", "Clip"} & set(operators), operators
         operators = [n.op_type for n in onnx.load(root / "relu_pool_kept.optimized.onnx").graph.node]
         assert operators.count("QLinearConv") == 3 and "QLinearAveragePool" not in operators, operators
+        print("[check] open input sizes and older opsets", flush=True)
+        ranges = []
+        for opset in (7, 10, 11, 12, 13, 17):
+            for sizes in ("fixed", "open"):
+                source, path = [root / f"exported_{opset}_{sizes}{suffix}.onnx" for suffix in ("", "_int8")]
+                build_exported_model(source, opset, open_sizes=sizes == "open")
+                output = run(args.binary, "calibrate", source, "--data", data, "-o", path).stdout
+                check_automatic_choice(output, source, path, calibration)
+                check_accuracy(source, path, held_out)
+                assert json.loads(run(args.binary, "validate", source, path, "--format", "json").stdout)["validation_passed"], path.name
+                assert json.loads(run(args.binary, "benchmark", source, path, "--format", "json").stdout)["structure_preserved"], path.name
+                before, model = onnx.load(source).graph, onnx.load(path)
+                graph = model.graph
+                assert model.opset_import[0].version == max(opset, 13), path.name
+                # Open sizes stay open, and weights that were listed as inputs become constants.
+                assert ([*graph.input], [*graph.output]) == ([before.input[0]], [*before.output]), path.name
+                # If a bias is not constant, ONNX Runtime 1.22 adds Div and Round nodes that round it
+                # while running, and then ignores it in the integer Conv.
+                operators = {n.op_type for n in onnx.load(path.with_suffix(".optimized.onnx")).graph.node}
+                assert "QLinearConv" in operators and not {"Conv", "Clip", "Div", "Round"} & operators, (path.name, operators)
+                ranges.append({t.name: numpy_helper.to_array(t).tolist() for t in graph.initializer if t.name.endswith("scale")})
+                if sizes == "open":
+                    quantized, original = [ort.InferenceSession(str(p), cpu_session_options(), providers=["CPUExecutionProvider"]) for p in (path, source)]
+                    single = np.concatenate([quantized.run(None, {"X": s[None]})[0] for s in held_out])
+                    np.testing.assert_array_equal(quantized.run(None, {"X": held_out})[0], single, err_msg=path.name)
+                    other = {"X": np.random.default_rng(90).uniform(-1, 1, (2, 3, 5, 12)).astype(np.float32)}
+                    expected, actual = original.run(None, other)[0], quantized.run(None, other)[0]
+                    assert np.linalg.norm(actual - expected) < 0.05 * np.linalg.norm(expected), path.name
+        assert len(ranges[0]) == 6 and all(r == ranges[0] for r in ranges), "the sizes and the opset must not change the ranges"
+        print("[check] ranges behind Resize and AveragePool", flush=True)
+        for opset in (17, 19):  # ONNX Runtime averages windows at the border differently from 19 on.
+            source, path = root / f"resampling_{opset}.onnx", root / f"resampling_{opset}_int8.onnx"
+            tensors = build_resampling_model(source, opset)
+            run(args.binary, "calibrate", source, "--data", data, "-o", path, "--method", "minmax")
+            check_ranges(source, path, tensors, calibration)
         dst = root / "excluded.onnx"
         run(args.binary, "calibrate", src, "--data", data, "-o", dst, "--exclude", "second.weight", "--method", "minmax")
         g = onnx.load(dst).graph

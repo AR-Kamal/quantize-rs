@@ -2168,6 +2168,22 @@ fn test_info_reports_opset_version() {
 }
 
 #[test]
+fn test_required_inputs_leave_out_listed_weights() {
+    // Files before IR version 4 list every weight as an input too.
+    let mut model_proto = build_minimal_model(&[0.5; 16], &[4, 4]);
+    let graph = model_proto.graph.as_mut().unwrap();
+    let mut listed = graph.input[0].clone();
+    listed.name.clone_from(&graph.initializer[0].name);
+    graph.input.insert(0, listed);
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_model_to_tempfile(&model_proto, &dir, "m.onnx");
+
+    let model = OnnxModel::load(&path).unwrap();
+    assert_eq!(model.info().inputs.len(), 2);
+    assert_eq!(model.required_inputs(), model.info().inputs[1..]);
+}
+
+#[test]
 fn test_overflowing_tensor_shape_returns_error() {
     let shape = vec![usize::MAX, 2];
     assert!(QuantizedTensor::from_f32(&[1.0], shape.clone()).is_err());

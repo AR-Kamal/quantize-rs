@@ -155,8 +155,10 @@ fn quantize(
 
 /// Static INT8 activation quantization for selected Conv layers.
 ///
-/// Requires representative calibration_data (.npy), opset >= 13, and one fixed
-/// FP32 NCHW input with batch 1. Weight ranges remain weight-derived; activation
+/// Requires representative calibration_data (.npy) and one FP32 NCHW input with
+/// batch size 1 or an open batch size. Other input sizes may be open too:
+/// calibration uses those of the samples, and the saved model keeps them open.
+/// Opset 7 to 12 is converted to 13. Weight ranges remain weight-derived; activation
 /// ranges produce real QDQ pairs. Other operators stay floating point. A ReLU or
 /// ReLU6 whose output is quantized next is replaced by that quantization.
 /// excluded_layers and min_elements select Conv weights. layer_bits accepts
@@ -289,7 +291,10 @@ fn quantize_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Bridge Rust `log` records (quantize-rs warnings) into Python's `logging`,
     // so callers route or silence them through the standard logging API instead
     // of having stderr written from under them.  Ignore "already initialised".
-    let _ = pyo3_log::try_init();
+    // tract repeats its warnings on every load; quantize-rs reports once what matters.
+    let _ = pyo3_log::Logger::default()
+        .filter_target("tract_onnx".to_owned(), log::LevelFilter::Error)
+        .install();
 
     m.add_function(wrap_pyfunction!(quantize, m)?)?;
     #[cfg(feature = "calibration")]

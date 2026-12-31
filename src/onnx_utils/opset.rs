@@ -43,6 +43,9 @@ const ATTRIBUTES_NOW_INPUTS: &[(&str, i64, &str, usize)] = &[
     ("DFT", 20, "axis", 2),
 ];
 
+/// Oldest opset that this module can convert.
+pub(super) const OLDEST_CONVERTIBLE: i64 = 7;
+
 /// Known dimensions per tensor name; `None` for a dynamic dimension.
 type Shapes = HashMap<String, Vec<Option<i64>>>;
 

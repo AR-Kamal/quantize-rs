@@ -168,7 +168,7 @@ def mixed_precision(input_path: str, output_path: str):
 def calibrate_with_real_data(input_path: str, output_path: str, data_path: str):
     """Static INT8 Conv activation quantization with representative data.
 
-    Requires opset >= 13 and one fixed FP32 NCHW input with batch 1.
+    Requires one FP32 NCHW input with batch size 1 or an open batch size.
     Compare held-out accuracy against weight-only quantization before deployment.
 
     The .npy file should have shape [num_samples, ...input_dims],
@@ -202,7 +202,8 @@ def compare_calibration_methods(input_path: str, output_dir: str, data_path: str
 def calibrate_with_explicit_shape(input_path: str, output_path: str, data_path: str):
     """Validate a supplied ImageNet-shaped dataset and use a custom percentile.
 
-    Explicit sample_shape is an assertion about data, not a dynamic-shape override.
+    sample_shape only checks the data. The samples themselves set the size that
+    calibration uses for a model with open input sizes.
     """
     quantize_rs.quantize_with_calibration(
         input_path, output_path, calibration_data=data_path,

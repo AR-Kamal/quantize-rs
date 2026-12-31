@@ -59,7 +59,8 @@ quantize(input_path, output_path, bits=8, per_channel=False,
 This path selects direct inline FP32 Conv/MatMul/Gemm weight initializers, outputs weight
 DequantizeLinear nodes, and primarily reduces file size. Activation parameters do
 not affect weight ranges. Runtime memory reduction or faster inference is not
-guaranteed. External tensor files are unsupported.
+guaranteed. Weights in a separate file, which newer PyTorch versions write by default,
+are unsupported: pass `external_data=False` to `torch.onnx.export`.
 
 Embeddings, biases and unrelated constants remain unchanged. Shared weights with
 conflicting axes or unsupported uses return errors; exclusions keep them FP32.
@@ -118,8 +119,10 @@ for each compared method (0.05 is 5%); the smallest one is used, with a warning 
 is above 30%. For any other `method`, it is empty. See
 [choosing a method](https://github.com/AR-Kamal/quantize-rs/blob/master/CALIBRATION.md#choosing-a-method).
 
-Requires opset >= 13 and one fixed FP32 NCHW model input with batch 1. Missing
-calibration data, dynamic/multiple inputs, existing QDQ, custom domains/subgraphs,
+Requires one FP32 NCHW model input with batch size 1 or an open batch size. Other input
+sizes may be open too: calibration uses those of the samples, and the saved model keeps them
+open. Models at opset 7 to 12 are converted to 13. (Version 0.11 needs fixed sizes and opset 13.)
+Missing calibration data, multiple inputs, existing QDQ, custom domains/subgraphs,
 external tensors and unpreserved ONNX sections are rejected. Random fallback has
 been removed. Excluded Conv nodes can still receive a quantized activation from a
 selected upstream Conv. See [the full contract](https://github.com/AR-Kamal/quantize-rs/blob/master/CALIBRATION.md).

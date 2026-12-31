@@ -1,6 +1,6 @@
 //! How far the outputs of a quantized model are from those of its FP32 source.
 
-use super::inference::{decode_tract_model, load_tract_model};
+use super::inference::{decode_tract_model, Source};
 use super::CalibrationDataset;
 use crate::errors::{QuantizeError, Result};
 use rayon::prelude::*;
@@ -17,20 +17,20 @@ pub(super) struct Reference<'a> {
 }
 
 impl<'a> Reference<'a> {
-    pub(super) fn new(path: &str, dataset: &'a CalibrationDataset) -> Result<Self> {
+    pub(super) fn new(source: &Source, dataset: &'a CalibrationDataset) -> Result<Self> {
         let count = dataset.len().min(MAX_SAMPLES);
         let samples = (0..count).map(|i| &dataset.samples[i * dataset.len() / count][..]);
         Ok(Self {
-            model: load_tract_model(path).and_then(prepare).map_err(failure)?,
+            model: source.load().and_then(prepare).map_err(failure)?,
             samples: samples.collect(),
             shape: [&[1], &dataset.shape[..]].concat(),
         })
     }
 
-    /// Mean of `|actual - expected| / |expected|` (L2 norms) over all samples and FP32 outputs
-    /// of an encoded model.
+    /// Mean of `|actual - expected| / |expected|` (L2 norms, at most 1) over all samples and FP32
+    /// outputs of an encoded model.
     pub(super) fn output_error(&self, model: Vec<u8>) -> Result<f64> {
-        let model = decode_tract_model(model)
+        let model = decode_tract_model(model, &self.shape)
             .and_then(prepare)
             .map_err(failure)?;
         let differences: Vec<Vec<f64>> = self
@@ -63,7 +63,11 @@ fn failure(error: TractError) -> QuantizeError {
     }
 }
 
-/// `|actual - expected| / |expected|` for each FP32 output that is not zero everywhere.
+/// `|actual - expected| / |expected|`, but at most 1, for each FP32 output that is not zero
+/// everywhere.
+///
+/// Without the limit, an output that should be almost empty, such as a mask without an object,
+/// could outweigh all others.
 fn relative_differences(expected: &[TValue], actual: &[TValue]) -> TractResult<Vec<f64>> {
     let mut differences = Vec::new();
     for (expected, actual) in expected.iter().zip(actual) {
@@ -78,7 +82,9 @@ fn relative_differences(expected: &[TValue], actual: &[TValue]) -> TractResult<V
             norm += f64::from(*e).powi(2);
         }
         if norm > 0.0 {
-            differences.push((difference / norm).sqrt());
+            let error = (difference / norm).sqrt();
+            // Unlike `min`, this keeps NaN, which rules the method out.
+            differences.push(if error > 1.0 { 1.0 } else { error });
         }
     }
     Ok(differences)
@@ -106,5 +112,15 @@ mod tests {
             relative_differences(&expected, &actual).unwrap(),
             [0.2, 0.1]
         );
+    }
+
+    #[test]
+    fn an_output_counts_at_most_once_its_own_size() {
+        // The first one should be almost empty. NaN must not look like a comparison.
+        let expected = [&[1e-6f32, 0.0], &[3.0, 4.0]].map(|v| tensor1(v).into_tvalue());
+        let actual = [&[1e-3f32, 0.0], &[f32::NAN, 4.0]].map(|v| tensor1(v).into_tvalue());
+        let differences = relative_differences(&expected, &actual).unwrap();
+        assert_eq!(differences[0], 1.0);
+        assert!(differences[1].is_nan());
     }
 }

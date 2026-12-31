@@ -11,11 +11,20 @@ use cli::commands;
 /// `log` facade (so library / Python embedders can route or suppress them); the
 /// binary installs this so those warnings still reach the terminal as
 /// `warning: …` / `error: …` lines, matching the previous behaviour.
+///
+/// Warnings of tract itself are left out: calibration loads the model several times, and
+/// quantize-rs reports once what matters.
 struct StderrLogger;
 
 impl log::Log for StderrLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Warn
+        let from_tract = metadata.target().starts_with("tract");
+        metadata.level()
+            <= if from_tract {
+                log::Level::Error
+            } else {
+                log::Level::Warn
+            }
     }
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
@@ -284,7 +293,7 @@ enum Commands {
     },
 
     #[cfg(feature = "calibration")]
-    /// Static INT8 Conv activation QDQ; requires representative data and fixed FP32 NCHW input.
+    /// Static INT8 Conv activation QDQ; requires representative data and one FP32 NCHW input.
     Calibrate {
         #[arg(value_name = "MODEL")]
         input: String,

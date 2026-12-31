@@ -694,13 +694,241 @@ fn test_filters_shared_inputs_and_generated_name_collisions() {
     .is_err());
 }
 
+/// Leave a size of a tensor open, with or without a name for it.
+fn open_size(tensor: &mut pb::ValueInfoProto, axis: usize, name: Option<&str>) {
+    let kind = tensor.r#type.as_mut().unwrap().value.as_mut().unwrap();
+    if let pb::type_proto::Value::TensorType(tensor) = kind {
+        tensor.shape.as_mut().unwrap().dim[axis].value =
+            name.map(|n| pb::tensor_shape_proto::dimension::Value::DimParam(n.into()));
+    }
+}
+
+fn int64(name: &str, dims: &[i64], values: &[i64]) -> pb::TensorProto {
+    pb::TensorProto {
+        name: name.into(),
+        dims: dims.to_vec(),
+        data_type: DataType::Int64 as i32,
+        int64_data: values.to_vec(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn test_open_input_sizes_are_calibrated_with_the_shape_of_the_samples() {
+    // The batch size of the Reshape is computed, as in PyTorch exports of `x.view(x.size(0), -1)`.
+    let mut fixed = graph_model(
+        vec![
+            node("Conv", &["X", "first"], "c"),
+            node("Relu", &["c"], "r"),
+            node("Conv", &["r", "second"], "s"),
+            node("Shape", &["s"], "shape"),
+            node("Gather", &["shape", "zero"], "batch"),
+            node("Concat", &["batch", "rest"], "target"),
+            node("Reshape", &["s", "target"], "Y"),
+        ],
+        &[
+            ("first", [2, 1], &[1.0, -2.0]),
+            ("second", [2, 2], &[1.0, 0.5, -1.0, 1.0]),
+        ],
+        vec![value("Y", &[1, 8])],
+    );
+    let g = fixed.graph.as_mut().unwrap();
+    g.initializer.push(int64("zero", &[1], &[0]));
+    g.initializer.push(int64("rest", &[1], &[-1]));
+    g.node[5].attribute.push(pb::AttributeProto {
+        name: "axis".into(),
+        r#type: pb::attribute_proto::AttributeType::Int as i32,
+        ..Default::default()
+    });
+    g.value_info = vec![value("s", &[1, 2, 2, 2])];
+
+    // Shapes recorded for other tensors use the same names.
+    let mut named = fixed.clone();
+    let g = named.graph.as_mut().unwrap();
+    for (axis, name) in [(0, "N"), (2, "height"), (3, "width")] {
+        open_size(&mut g.input[0], axis, Some(name));
+        open_size(&mut g.value_info[0], axis, Some(name));
+    }
+    open_size(&mut g.output[0], 0, Some("N"));
+    open_size(&mut g.output[0], 1, Some("N * height * width"));
+    let mut unnamed = fixed.clone();
+    let g = unnamed.graph.as_mut().unwrap();
+    open_size(&mut g.input[0], 0, None);
+    g.output[0] = value("Y", &[-1, 8]);
+
+    let dataset = data(1.0);
+    let (report, bytes, _) = calibrate_with(&fixed, &dataset, None);
+    let expected = pb::ModelProto::decode(&bytes[..]).unwrap().graph.unwrap();
+    assert!(!report.output_errors.is_empty());
+    for source in [named, unnamed] {
+        let (open_report, bytes, _) = calibrate_with(&source, &dataset, None);
+        assert_eq!(format!("{open_report:?}"), format!("{report:?}"));
+        let g = pb::ModelProto::decode(&bytes[..]).unwrap().graph.unwrap();
+        assert_eq!(
+            (&g.node, &g.initializer),
+            (&expected.node, &expected.initializer)
+        );
+        // The saved model accepts the same sizes as its source.
+        let before = source.graph.unwrap();
+        assert_eq!((g.input, g.output), (before.input, before.output));
+        assert_eq!(g.value_info, before.value_info);
+    }
+}
+
+#[test]
+fn test_the_first_conv_determines_an_open_number_of_channels() {
+    // Two groups with two channels each.
+    let mut m = graph_model(
+        vec![node("Conv", &["X", "first"], "Y")],
+        &[("first", [2, 2], &[1.0, -2.0, 0.5, 1.0])],
+        vec![value("Y", &[-1, 2, -1, -1])],
+    );
+    let g = m.graph.as_mut().unwrap();
+    g.input = vec![value("X", &[-1, -1, -1, -1])];
+    g.node[0].attribute.push(pb::AttributeProto {
+        name: "group".into(),
+        r#type: pb::attribute_proto::AttributeType::Int as i32,
+        i: 2,
+        ..Default::default()
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("source.onnx"), dir.path().join("out.onnx"));
+    std::fs::write(&src, m.encode_to_vec()).unwrap();
+    let run = |shape: Vec<usize>| {
+        let samples = vec![vec![1.0; shape.iter().product()]];
+        quantize_static(
+            src.to_str().unwrap(),
+            dst.to_str().unwrap(),
+            &CalibrationDataset::from_samples(samples, shape).unwrap(),
+            QuantConfig::int8().with_per_channel(true),
+        )
+    };
+    let error = run(vec![3, 2, 2]).unwrap_err().to_string();
+    assert!(error.contains("with shape [4, any, any]"), "{error}");
+    run(vec![4, 2, 3]).unwrap();
+    // Height and width are still open, so there is no single shape.
+    assert!(OnnxModel::load(&src)
+        .unwrap()
+        .calibration_sample_shape()
+        .is_err());
+    m.graph.as_mut().unwrap().input = vec![value("X", &[-1, -1, 5, 6])];
+    std::fs::write(&src, m.encode_to_vec()).unwrap();
+    let model = OnnxModel::load(&src).unwrap();
+    assert_eq!(model.calibration_sample_shape().unwrap(), [4, 5, 6]);
+}
+
+#[test]
+fn test_older_opsets_are_converted_first() {
+    // Limits of Clip, axes of Squeeze and the ratio of Dropout were attributes once.
+    let nodes = |opset: i64| {
+        let mut clip = node("Clip", &["c"], "b");
+        let mut dropout = node("Dropout", &["b"], "d");
+        let mut squeeze = node("Squeeze", &["s"], "Y");
+        if opset < 11 {
+            for (name, limit) in [("min", 0.0), ("max", 6.0)] {
+                clip.attribute.push(pb::AttributeProto {
+                    name: name.into(),
+                    r#type: pb::attribute_proto::AttributeType::Float as i32,
+                    f: limit,
+                    ..Default::default()
+                });
+            }
+        } else {
+            clip.input.extend(["zero".into(), "six".into()]);
+        }
+        if opset < 12 {
+            dropout.attribute.push(pb::AttributeProto {
+                name: "ratio".into(),
+                r#type: pb::attribute_proto::AttributeType::Float as i32,
+                f: 0.5,
+                ..Default::default()
+            });
+        } else {
+            dropout.input.push("_quantize_rs_d_ratio".into());
+        }
+        if opset < 13 {
+            squeeze.attribute.push(pb::AttributeProto {
+                name: "axes".into(),
+                r#type: pb::attribute_proto::AttributeType::Ints as i32,
+                ints: vec![0],
+                ..Default::default()
+            });
+        } else {
+            squeeze.input.push("_quantize_rs_Y_axes".into());
+        }
+        vec![
+            node("Conv", &["X", "first"], "c"),
+            clip,
+            dropout,
+            node("Conv", &["d", "second"], "s"),
+            squeeze,
+        ]
+    };
+    let float = |name: &str, number: f32| pb::TensorProto {
+        name: name.into(),
+        data_type: DataType::Float as i32,
+        float_data: vec![number],
+        ..Default::default()
+    };
+    let model_at = |opset: i64| {
+        let mut m = graph_model(
+            nodes(opset),
+            &[
+                ("first", [2, 1], &[1.0, -2.0]),
+                ("second", [2, 2], &[1.0, 0.5, -1.0, 1.0]),
+            ],
+            vec![value("Y", &[2, 2, 2])],
+        );
+        m.opset_import[0].version = opset;
+        m.ir_version = 3;
+        let g = m.graph.as_mut().unwrap();
+        if opset >= 11 {
+            g.initializer
+                .extend([float("zero", 0.0), float("six", 6.0)]);
+        }
+        if opset >= 12 {
+            g.initializer.push(float("_quantize_rs_d_ratio", 0.5));
+        }
+        if opset >= 13 {
+            g.initializer.push(int64("_quantize_rs_Y_axes", &[1], &[0]));
+        }
+        // Files of IR version 3 have to list all weights as inputs.
+        let weights = g.initializer.iter().map(|t| value(&t.name, &t.dims));
+        g.input.extend(weights);
+        m
+    };
+    let dataset = CalibrationDataset::from_samples(vec![vec![-1.0, 2.0, 0.5, -4.0]], vec![1, 2, 2]);
+    let dataset = dataset.unwrap();
+    let (report, bytes, _) = calibrate_with(&model_at(13), &dataset, None);
+    let expected = pb::ModelProto::decode(&bytes[..]).unwrap().graph.unwrap();
+    // The ReLU6 is recognized in every form and replaced by quantization.
+    assert!(expected.node.iter().all(|n| n.op_type != "Clip"));
+    assert!((quantization(&expected, "b").1 * 255.0 / 6.0 - 1.0).abs() < 1e-6);
+    for opset in [7, 9, 11, 12] {
+        let (older, bytes, _) = calibrate_with(&model_at(opset), &dataset, None);
+        assert_eq!(format!("{older:?}"), format!("{report:?}"), "opset {opset}");
+        let saved = pb::ModelProto::decode(&bytes[..]).unwrap();
+        assert_eq!(saved.opset_import[0].version, 13);
+        let g = saved.graph.unwrap();
+        assert_eq!(g.node, expected.node, "opset {opset}");
+        // In newer files, listed weights could be replaced by callers and are not constant.
+        assert_eq!(g.input, [value("X", &[1, 1, 2, 2])]);
+        let sorted = |g: &pb::GraphProto| {
+            let mut tensors = g.initializer.clone();
+            tensors.sort_by(|a, b| a.name.cmp(&b.name));
+            tensors
+        };
+        assert_eq!(sorted(&g), sorted(&expected), "opset {opset}");
+    }
+}
+
 #[test]
 fn test_unsupported_calibration_preserves_existing_output() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("source.onnx");
     let dst = dir.path().join("existing.onnx");
     std::fs::write(&dst, b"existing output").unwrap();
-    for case in 0..9 {
+    for case in 0..13 {
         let mut m = model();
         let mut cfg = QuantConfig::int8();
         let mut dataset = data(1.0);
@@ -715,9 +943,21 @@ fn test_unsupported_calibration_preserves_existing_output() {
                 .unwrap()
                 .input
                 .push(value("extra", &[1, 1, 2, 2])),
-            3 => m.graph.as_mut().unwrap().input[0] = value("X", &[-1, 1, 2, 2]),
+            // A fixed batch size other than 1 and sizes that differ from the samples.
+            3 => m.graph.as_mut().unwrap().input[0] = value("X", &[2, 1, 2, 2]),
+            9 => m.graph.as_mut().unwrap().input[0] = value("X", &[-1, 1, -1, 4]),
+            10 => m.graph.as_mut().unwrap().input[0] = value("X", &[1, 1, 0, 2]),
             4 => dataset.samples[0][0] = f32::NAN,
-            5 => m.opset_import[0].version = 11,
+            5 => m.opset_import[0].version = 6,
+            // Opset 12 changed the mask of Dropout, so a model that uses it cannot be converted.
+            11 => {
+                m.opset_import[0].version = 11;
+                let g = m.graph.as_mut().unwrap();
+                let mut dropout = node("Dropout", &["Y"], "kept");
+                dropout.output.push("mask".into());
+                g.node.push(dropout);
+                g.output.push(value("mask", &[1, 2, 2, 2]));
+            }
             6 => cfg.excluded_layers.push("conv.weight".into()),
             7 => m.graph.as_mut().unwrap().initializer.push(pb::TensorProto {
                 name: "conv.weight_scale".into(),
@@ -726,13 +966,20 @@ fn test_unsupported_calibration_preserves_existing_output() {
                 ..Default::default()
             }),
             8 => m.graph.as_mut().unwrap().initializer[0].float_data = vec![-f32::MAX, f32::MAX],
+            12 => {
+                let weight = &mut m.graph.as_mut().unwrap().initializer[0];
+                weight.data_location = pb::tensor_proto::DataLocation::External as i32;
+            }
             _ => unreachable!(),
         }
         std::fs::write(&src, m.encode_to_vec()).unwrap();
-        assert!(
-            quantize_static(src.to_str().unwrap(), dst.to_str().unwrap(), &dataset, cfg).is_err(),
-            "case {case}"
+        let (src, dst) = (src.to_str().unwrap(), dst.to_str().unwrap());
+        let error = quantize_static(src, dst, &dataset, cfg);
+        let error = error.err().unwrap_or_else(|| panic!("case {case}"));
+        assert_eq!(
+            error.to_string().contains("external_data=False"),
+            case == 12
         );
-        assert_eq!(std::fs::read(&dst).unwrap(), b"existing output");
+        assert_eq!(std::fs::read(dst).unwrap(), b"existing output");
     }
 }

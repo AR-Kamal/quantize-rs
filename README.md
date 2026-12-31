@@ -35,7 +35,7 @@ version history and migration notes.
 | Workflow | What is quantized | Entry points | Requirements |
 |----------|-------------------|--------------|--------------|
 | Weight-only INT8 / INT4 | Direct Conv, MatMul, and Gemm weight initializers | CLI `quantize` / `batch`, Python `quantize`, Rust `Quantizer` | Inline FP32 weights; no calibration dataset |
-| Static Conv INT8 | Selected Conv weights and activation boundaries | CLI `calibrate`, Python `quantize_with_calibration`, Rust `quantize_static` | Representative data, opset >= 13, one fixed FP32 NCHW input with batch 1 |
+| Static Conv INT8 | Selected Conv weights and activation boundaries | CLI `calibrate`, Python `quantize_with_calibration`, Rust `quantize_static` | Representative data, one FP32 NCHW input with batch size 1 or an open batch size |
 | Experimental matrix INT8 | Selected MatMul/Gemm weights and activation boundaries | CLI `calibrate-matrix`, Rust `quantize_static_matrix` | Restricted graphs, representative data, one fixed FP32 `[1,K]` input |
 
 Weight quantization supports per-tensor or per-channel scales, symmetric or
@@ -175,8 +175,12 @@ Use `SaveOptions::default().with_native_int4(true)` with
 ## Activation calibration
 
 For a supported Conv model, prepare representative preprocessed FP32 samples in
-an NPY file shaped `[samples,C,H,W]`. The model input must be fixed `[1,C,H,W]`.
-Measure accuracy on a separate held-out dataset.
+an NPY file shaped `[samples,C,H,W]`. Measure accuracy on a separate held-out dataset.
+
+The model needs one FP32 image input. After 0.11.1, its batch and image sizes may be
+[open](CALIBRATION.md#input-sizes) and stay open in the saved model, and
+[older opsets](CALIBRATION.md#older-opsets) from 7 on are converted. Version 0.11 needs a fixed
+`[1,C,H,W]` input and opset 13.
 
 ```bash
 quantize-rs calibrate cnn.onnx --data samples.npy -o cnn_int8.onnx
@@ -252,9 +256,10 @@ configuration-file workflows.
   reached indirectly through Reshape/Transpose stay FP32. Conflicting shared
   uses are rejected. Subgraph capture analysis is unsupported. See
   [operator selection and axes](OPERATOR_QUANTIZATION.md).
-- **Inline ONNX tensors.** External tensor data files are unsupported. Export
-  weights inline where model size permits. PyTorch and TensorFlow models must
-  first be exported to ONNX.
+- **One ONNX file.** Weights in a separate file (external data) are unsupported. Newer PyTorch
+  versions write one by default: pass `external_data=False` to `torch.onnx.export`, or join the
+  files in Python with `onnx.save(onnx.load("model.onnx"), "one-file.onnx")`. PyTorch and
+  TensorFlow models must first be exported to ONNX.
 - **Restricted calibration.** Static paths reject unsupported input layouts,
   existing QDQ, custom domains, subgraphs, external tensors, and ONNX sections
   that cannot be preserved. tract's operator support also limits calibration.

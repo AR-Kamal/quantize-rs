@@ -85,11 +85,11 @@ impl OnnxModel {
         {
             return Err(unsupported("matrix calibration requires symmetric per-channel INT8 weights; INT4/mixed precision are unsupported"));
         }
-        if self.info().opset_version < 13
-            || self.dropped.any()
-            || self.count_external_data_initializers() > 0
-        {
-            return Err(unsupported("matrix calibration requires opset >= 13, inline tensors and preserved ONNX sections"));
+        self.require_inline_tensors()?;
+        if self.info().opset_version < 13 || self.dropped.any() {
+            return Err(unsupported(
+                "matrix calibration requires opset >= 13 and preserved ONNX sections",
+            ));
         }
         let graph = self
             .proto

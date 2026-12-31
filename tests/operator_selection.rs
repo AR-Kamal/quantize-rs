@@ -189,12 +189,10 @@ fn malformed_attributes_payloads_and_ambiguous_graphs_fail_cleanly() {
             }),
             _ => unreachable!(),
         }
-        assert!(
-            load(&source)
-                .select_weights(&QuantConfig::default())
-                .is_err(),
-            "case {case}"
-        );
+        let error = load(&source).select_weights(&QuantConfig::default());
+        let error = error.err().unwrap_or_else(|| panic!("case {case}"));
+        // The newer PyTorch exporter does this by default.
+        assert_eq!(error.to_string().contains("external_data=False"), case == 5);
     }
     let mut custom = base;
     custom.graph.as_mut().unwrap().node[0].domain = "custom".into();

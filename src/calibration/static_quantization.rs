@@ -1,7 +1,7 @@
 //! Static INT8 activation quantization for selected Conv layers.
 
 use super::methods::{ActivationType, CalibrationMethod};
-use super::{output_error::Reference, ActivationEstimator, CalibrationDataset};
+use super::{inference::Source, output_error::Reference, ActivationEstimator, CalibrationDataset};
 use crate::errors::Result;
 use crate::onnx_utils::Activations;
 use crate::{OnnxModel, QdqWeightInput, QuantConfig, QuantizeError, Quantizer};
@@ -17,7 +17,7 @@ const CANDIDATES: [CalibrationMethod; 3] = [
 
 /// Output error above which the user is warned. With the chosen method, 16 of the same 19 CNNs had
 /// up to 0.2 and lost at most 1.5 points of top-1 accuracy. The others lost 4.5 points at 0.46, 66
-/// at 0.79 and 26 at 0.87.
+/// at 0.79 and 26 at 0.82.
 const HIGH_OUTPUT_ERROR: f64 = 0.3;
 
 /// Options for [`quantize_static_with_options`] beyond [`QuantConfig`].
@@ -73,12 +73,13 @@ pub struct CalibrationReport {
 
 /// Quantize selected Conv weights and their input/output activation edges.
 ///
-/// Requires an inline FP32 model at opset >= 13, one fixed NCHW input with
-/// batch 1, and representative finite FP32 calibration samples. Only 8-bit
-/// quantization is supported: INT8 weights and UINT8 activations. Use
-/// [`quantize_static_with_options`] for INT8 activations. Other operators stay floating point. Exclusions and minimum
-/// element counts apply to Conv weights; a shared activation can still carry
-/// the quantized output of a selected upstream Conv.
+/// Requires an inline FP32 model with one NCHW input and representative finite FP32
+/// calibration samples. The batch size must be 1 or open. Other input sizes may be open too:
+/// calibration uses those of the samples, and the saved model keeps them open. Models at opset 7
+/// to 12 are converted to opset 13. Only 8-bit quantization is supported: INT8 weights and UINT8
+/// activations. Use [`quantize_static_with_options`] for INT8 activations. Other operators stay
+/// floating point. Exclusions and minimum element counts apply to Conv weights; a shared
+/// activation can still carry the quantized output of a selected upstream Conv.
 ///
 /// Unless `config.calibration_method` is set, several activation range methods are compared
 /// and the one whose outputs are closest to the FP32 model is used. Call
@@ -135,32 +136,18 @@ pub fn quantize_static_with_report(
     // so the saved model would not run.
     config.symmetric |= config.per_channel;
     let mut model = OnnxModel::load(input_path)?;
-    let shape = model.calibration_sample_shape()?;
-    let elements = shape
-        .iter()
-        .try_fold(1usize, |n, d| n.checked_mul(*d))
-        .ok_or_else(|| QuantizeError::Calibration {
-            reason: "sample shape overflows usize".into(),
-        })?;
-    if dataset.shape != shape
-        || dataset.is_empty()
-        || dataset
-            .samples
-            .iter()
-            .any(|s| s.len() != elements || s.iter().any(|v| !v.is_finite()))
-    {
-        return Err(QuantizeError::Calibration {
-            reason: format!(
-                "expected nonempty finite FP32 calibration samples with shape {shape:?}"
-            ),
-        });
-    }
+    check_samples(dataset, &model.calibration_input_sizes()?)?;
     // Validate method values even when callers construct the enum directly.
     let configured = config.calibration_method;
     if let Some(method) = configured {
         let _: CalibrationMethod = method.to_string().parse()?;
     }
+    let converted = model.convert_for_calibration()?;
     let (weights, _) = model.calibration_plan(&config)?;
+    // Merging keeps the names and values of all remaining tensors, so the statistics of the
+    // unmerged model apply. A tensor that lost its ReLU gets its values back when it is quantized.
+    let mut source = Source::file(input_path, Some([&[1], &dataset.shape[..]].concat()));
+    source.converted = converted.then(|| model.encode());
     let selected = weights.into_iter().map(|w| w.name).collect();
     if options.fold_batch_norm && config.per_channel {
         model.fold_batch_norm(&selected);
@@ -177,10 +164,7 @@ pub fn quantize_static_with_report(
         });
     }
     let weights: Vec<_> = outputs.into_iter().map(|o| o.qdq).collect();
-    // Inference uses the source file. Merging keeps the names and values of all remaining
-    // tensors, so the statistics apply to the merged model. A tensor that lost its ReLU gets
-    // its values back when it is quantized.
-    let mut estimator = ActivationEstimator::for_tensors(model, input_path, &edges)?;
+    let mut estimator = ActivationEstimator::for_tensors(model, &source, &edges)?;
     estimator.calibrate_quiet(dataset)?;
     let stats = estimator
         .get_layer_stats()
@@ -197,7 +181,7 @@ pub fn quantize_static_with_report(
     };
     let mut output_errors = Vec::new();
     if configured.is_none() {
-        match compare_methods(&model, &weights, &mut activations, input_path, dataset) {
+        match compare_methods(&model, &weights, &mut activations, &source, dataset) {
             Ok(errors) => output_errors = errors,
             Err(e) => log::warn!(
                 "cannot choose the calibration method automatically, using {}: {e}",
@@ -225,15 +209,41 @@ pub fn quantize_static_with_report(
     })
 }
 
+/// Refuse samples that do not have the sizes of the model input. `None` stands for an open size.
+fn check_samples(dataset: &CalibrationDataset, sizes: &[Option<usize>]) -> Result<()> {
+    let shape = &dataset.shape;
+    let elements = shape.iter().try_fold(1usize, |n, d| n.checked_mul(*d));
+    let fits = |(actual, size): (&usize, &Option<usize>)| size.is_none_or(|s| s == *actual);
+    if shape.len() == sizes.len()
+        && shape.iter().zip(sizes).all(fits)
+        && !dataset.is_empty()
+        && dataset
+            .samples
+            .iter()
+            .all(|s| Some(s.len()) == elements && s.iter().all(|v| v.is_finite()))
+    {
+        return Ok(());
+    }
+    let sizes = sizes
+        .iter()
+        .map(|s| s.map_or("any".into(), |s| s.to_string()));
+    Err(QuantizeError::Calibration {
+        reason: format!(
+            "expected nonempty finite FP32 calibration samples with shape [{}]",
+            sizes.collect::<Vec<_>>().join(", ")
+        ),
+    })
+}
+
 /// Output error of each candidate method. Leaves the last one set in `activations`.
 fn compare_methods(
     model: &OnnxModel,
     weights: &[QdqWeightInput],
     activations: &mut Activations,
-    input_path: &str,
+    source: &Source,
     dataset: &CalibrationDataset,
 ) -> Result<Vec<(CalibrationMethod, f64)>> {
-    let reference = Reference::new(input_path, dataset)?;
+    let reference = Reference::new(source, dataset)?;
     let mut errors = Vec::new();
     for method in CANDIDATES {
         activations.method = method;
@@ -299,7 +309,8 @@ pub fn quantize_static_matrix(
         });
     }
     let weights: Vec<_> = outputs.into_iter().map(|o| o.qdq).collect();
-    let mut estimator = ActivationEstimator::for_tensors(model, input_path, &edges)?;
+    let source = Source::file(input_path, None);
+    let mut estimator = ActivationEstimator::for_tensors(model, &source, &edges)?;
     estimator.calibrate_quiet(dataset)?;
     let stats = estimator
         .get_layer_stats()
