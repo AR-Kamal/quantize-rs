@@ -59,7 +59,8 @@ quantize(input_path, output_path, bits=8, per_channel=False,
 This path selects direct inline FP32 Conv/MatMul/Gemm weight initializers, outputs weight
 DequantizeLinear nodes, and primarily reduces file size. Activation parameters do
 not affect weight ranges. Runtime memory reduction or faster inference is not
-guaranteed. External tensor files are unsupported.
+guaranteed. Weights in a separate file, which newer PyTorch versions write by default,
+are unsupported: pass `external_data=False` to `torch.onnx.export`.
 
 Embeddings, biases and unrelated constants remain unchanged. Shared weights with
 conflicting axes or unsupported uses return errors; exclusions keep them FP32.
@@ -73,7 +74,7 @@ Indirect weights through Reshape/Transpose are skipped. See
 ```python
 quantize_with_calibration(
     input_path, output_path, calibration_data=None, bits=8, per_channel=True,
-    method="percentile:99.99", num_samples=100, sample_shape=None, native_int4=False,
+    method="auto", num_samples=100, sample_shape=None, native_int4=False,
     symmetric=False, excluded_layers=None, min_elements=0, layer_bits=None,
     activation_type="uint8", fold_batch_norm=True,
 )
@@ -82,17 +83,19 @@ quantize_with_calibration(
 ```python
 import quantize_rs
 
-quantize_rs.quantize_with_calibration(
+report = quantize_rs.quantize_with_calibration(
     "model.onnx", "calibrated.onnx", calibration_data="samples.npy",
     excluded_layers=["sensitive.weight"], min_elements=16,
     layer_bits={"conv.weight": 8},
 )
+print(report.method, report.output_errors)
 ```
 
 This function runs real inference to measure selected Conv activation tensors,
 then inserts activation QuantizeLinear/DequantizeLinear pairs. Conv weights use
 their own ranges. By default, BatchNormalization directly after a selected
-Conv is merged into it. Other operators remain floating point.
+Conv is merged into it. A ReLU or ReLU6 whose output is quantized next is removed,
+because the quantization does the same. Other operators remain floating point.
 
 | Parameter | Meaning |
 |-----------|---------|
@@ -100,7 +103,7 @@ Conv is merged into it. Other operators remain floating point.
 | `bits` | Must be 8 |
 | `per_channel` | One symmetric scale per Conv output channel (default; `False` in 0.10.0). `False` uses one scale per weight tensor and is usually slower |
 | `symmetric` | Only matters with `per_channel=False`; per-channel weights are always symmetric. Activations always use scalar asymmetric 8-bit parameters |
-| `method` | `percentile:99.99` (default; `minmax` in 0.10.0), `minmax`, `percentile` (99.9), `percentile:NN`, `entropy`, or `mse` |
+| `method` | `auto` (default; `percentile:99.99` in 0.11, `minmax` in 0.10.0), `minmax`, `percentile` (99.9), `percentile:NN`, `entropy`, or `mse` |
 | `excluded_layers` | Conv initializer names to exclude |
 | `min_elements` | Skip smaller Conv weights |
 | `layer_bits` | Conv initializer overrides; only 8 supported |
@@ -110,8 +113,17 @@ Conv is merged into it. Other operators remain floating point.
 | `num_samples` | Legacy argument retained for compatibility; unused with data |
 | `sample_shape` | Optional assertion that the supplied dataset has this sample shape |
 
-Requires opset >= 13 and one fixed FP32 NCHW model input with batch 1. Missing
-calibration data, dynamic/multiple inputs, existing QDQ, custom domains/subgraphs,
+Returns a `CalibrationReport`. `method` is the method of the saved model. With `auto`,
+`output_errors` holds the difference between the outputs of the quantized and the FP32 model
+for each compared method (0.05 is 5%); the smallest one is used, with a warning if even that one
+is above 30%. A method that made the model fail is missing. For any other `method`, or if the
+outputs could not be compared, it is empty. See
+[choosing a method](https://github.com/AR-Kamal/quantize-rs/blob/master/CALIBRATION.md#choosing-a-method).
+
+Requires one FP32 NCHW model input with batch size 1 or an open batch size. Other input
+sizes may be open too: calibration uses those of the samples, and the saved model keeps them
+open. Models at opset 7 to 12 are converted to 13. (Version 0.11 needs fixed sizes and opset 13.)
+Missing calibration data, multiple inputs, existing QDQ, custom domains/subgraphs,
 external tensors and unpreserved ONNX sections are rejected. Random fallback has
 been removed. Excluded Conv nodes can still receive a quantized activation from a
 selected upstream Conv. See [the full contract](https://github.com/AR-Kamal/quantize-rs/blob/master/CALIBRATION.md).
@@ -155,14 +167,14 @@ import onnxruntime as ort
 
 batch = np.load("input.npy")
 options = ort.SessionOptions()
-options.add_session_config_entry("session.x64quantprecision", "1")
+# Only on x64 CPUs without VNNI:
+# options.add_session_config_entry("session.x64quantprecision", "1")
 session = ort.InferenceSession("calibrated.onnx", options, providers=["CPUExecutionProvider"])
 output = session.run(None, {session.get_inputs()[0].name: batch})
 ```
 
-For static INT8 models, the precision setting above avoids intermediate integer
-saturation on x64 CPUs without VNNI while keeping graph optimization enabled.
-The CPU calibration evaluations use this setting; see the
+On x64 CPUs without VNNI, calibrated models can return wrong outputs unless you set the option in the
+comment. On other CPUs, leave it out: since ONNX Runtime 1.25, it can double the time per image. See the
 [CPU runtime guidance](https://github.com/AR-Kamal/quantize-rs/blob/master/CALIBRATION.md#cpu-runtime-precision).
 
 Runtime fusion can change execution precision. In particular, ORT can fuse

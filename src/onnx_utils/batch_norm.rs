@@ -62,22 +62,35 @@ impl OnnxModel {
             conv.input.push(bias_name);
             released.insert(std::mem::replace(&mut conv.output[0], output));
         }
-        let removed: HashSet<usize> = folds.iter().map(|f| f.batch_norm).collect();
-        let mut index = 0;
-        graph.node.retain(|_| {
-            index += 1;
-            !removed.contains(&(index - 1))
-        });
-        let uses = count_uses(graph);
-        released.retain(|name| !uses.contains_key(name));
-        graph.initializer.retain(|t| !released.contains(&t.name));
-        graph.input.retain(|v| !released.contains(&v.name));
-        graph.value_info.retain(|v| !released.contains(&v.name));
+        let batch_norms = folds.iter().map(|f| f.batch_norm).collect();
+        remove_nodes(graph, &batch_norms, released);
         folds.len()
     }
 }
 
-fn count_uses(graph: &GraphProto) -> HashMap<String, usize> {
+/// Remove nodes by index, and those of the `released` tensors that nothing uses anymore.
+pub(super) fn remove_nodes(
+    graph: &mut GraphProto,
+    nodes: &HashSet<usize>,
+    mut released: HashSet<String>,
+) {
+    let mut index = 0;
+    graph.node.retain(|_| {
+        index += 1;
+        !nodes.contains(&(index - 1))
+    });
+    // Callers can no longer replace these values, even if another node still reads them.
+    graph.input.retain(|v| !released.contains(&v.name));
+    let uses = count_uses(graph);
+    released.retain(|name| !uses.contains_key(name));
+    graph.node.retain(|n| {
+        n.op_type != "Constant" || !n.output.iter().any(|output| released.contains(output))
+    });
+    graph.initializer.retain(|t| !released.contains(&t.name));
+    graph.value_info.retain(|v| !released.contains(&v.name));
+}
+
+pub(super) fn count_uses(graph: &GraphProto) -> HashMap<String, usize> {
     let mut uses = HashMap::new();
     let outputs = graph.output.iter().map(|o| &o.name);
     for name in graph.node.iter().flat_map(|n| &n.input).chain(outputs) {
@@ -204,11 +217,11 @@ fn set_f32(tensor: &mut TensorProto, values: &[f32]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::onnx_proto::{AttributeProto, ModelProto, ValueInfoProto};
 
-    fn tensor(name: &str, dims: &[i64], values: &[f32]) -> TensorProto {
+    pub(in super::super) fn tensor(name: &str, dims: &[i64], values: &[f32]) -> TensorProto {
         TensorProto {
             name: name.into(),
             dims: dims.to_vec(),
@@ -218,7 +231,7 @@ mod tests {
         }
     }
 
-    fn node(op: &str, inputs: &[&str], output: &str) -> NodeProto {
+    pub(in super::super) fn node(op: &str, inputs: &[&str], output: &str) -> NodeProto {
         NodeProto {
             op_type: op.into(),
             input: inputs.iter().map(|s| s.to_string()).collect(),
@@ -227,7 +240,7 @@ mod tests {
         }
     }
 
-    fn info(name: &str) -> ValueInfoProto {
+    pub(in super::super) fn info(name: &str) -> ValueInfoProto {
         ValueInfoProto {
             name: name.into(),
             ..Default::default()

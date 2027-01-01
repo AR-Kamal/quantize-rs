@@ -8,9 +8,9 @@ use std::str::FromStr;
 /// Marked `#[non_exhaustive]` so future calibration methods can be added
 /// without a breaking change.
 ///
-/// The default is `Percentile(99.99)`: a few extreme activations no longer widen
-/// the range for every other value. `quantize_static_matrix` uses `MinMax` instead
-/// when no method is configured.
+/// When no method is configured, `quantize_static` compares several and picks the best one.
+/// If that is not possible, it uses the default, `Percentile(99.99)`: a few extreme activations
+/// do not widen the range for every other value. `quantize_static_matrix` uses `MinMax`.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub enum CalibrationMethod {
@@ -81,7 +81,7 @@ impl FromStr for CalibrationMethod {
             "mse" => Ok(CalibrationMethod::MSE),
             _ => Err(crate::errors::QuantizeError::Config {
                 reason: format!(
-                    "Unknown calibration method: '{}'. Valid: minmax, percentile, percentile:N, entropy, mse",
+                    "Unknown calibration method: '{}'. Valid: minmax, percentile, percentile:N, entropy, mse. Conv calibration also accepts auto",
                     s
                 ),
             }),

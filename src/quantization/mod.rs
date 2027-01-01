@@ -24,6 +24,7 @@ pub struct QuantConfig {
     /// weight quantization.  Defaults to `false` (asymmetric).
     pub symmetric: bool,
     /// Activation range method used by `quantize_static`; weight-only calls ignore it.
+    /// `None` compares several methods and uses the one whose outputs are closest to FP32.
     pub calibration_method: Option<crate::calibration::methods::CalibrationMethod>,
     /// Layer names to skip entirely (exact match against the initializer name).
     pub excluded_layers: Vec<String>,

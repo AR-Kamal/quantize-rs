@@ -10,7 +10,14 @@ pub mod graph_builder;
 #[cfg(feature = "calibration")]
 mod matrix_calibrated;
 mod opset;
+#[cfg(feature = "calibration")]
+mod readers;
+#[cfg(feature = "calibration")]
+mod relu;
+mod replaced;
 mod selection;
+#[cfg(feature = "calibration")]
+pub(crate) use calibrated::Activations;
 pub use selection::SelectedWeight;
 // Internal QDQ node-construction helpers. Kept crate-private: they traffic in
 // raw prost `onnx_proto` types (NodeProto/TensorProto), which are `#[doc(hidden)]`
@@ -19,9 +26,10 @@ pub(crate) mod quantization_nodes;
 
 use crate::errors::{QuantizeError, Result};
 use crate::onnx_proto::{
-    tensor_proto, tensor_shape_proto, type_proto, ModelProto, StringStringEntryProto,
+    tensor_proto, tensor_shape_proto, type_proto, ModelProto, StringStringEntryProto, TensorProto,
 };
 use prost::Message;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 
@@ -53,6 +61,22 @@ pub struct OnnxModel {
     /// is re-encoded on save (see [`dropped_scan`]).  Populated at load time;
     /// `Default` (all-zero) for any other construction path.
     dropped: DroppedSections,
+}
+
+/// Whether the values of a tensor are stored outside the ONNX file.
+fn is_external(tensor: &TensorProto) -> bool {
+    tensor.data_location == tensor_proto::DataLocation::External as i32
+}
+
+/// Newer PyTorch versions write weights to a separate file by default.
+fn external_weight_error(name: &str) -> QuantizeError {
+    QuantizeError::UnsupportedConfig {
+        reason: format!(
+            "the weight '{name}' is stored in a separate file; save the model as one file first, \
+             with external_data=False in torch.onnx.export or with \
+             onnx.save(onnx.load(path), new_path) in Python"
+        ),
+    }
 }
 
 /// Count of ONNX wire-format sections that round-tripping through the vendored
@@ -478,16 +502,18 @@ impl OnnxModel {
     /// (large LLMs in particular) commonly store weights in a sidecar
     /// `.onnx.data` file, which must be inlined before quantization.
     pub fn count_external_data_initializers(&self) -> usize {
-        let graph = match &self.proto.graph {
-            Some(g) => g,
-            None => return 0,
-        };
-        let external = tensor_proto::DataLocation::External as i32;
-        graph
-            .initializer
-            .iter()
-            .filter(|init| init.data_location == external)
-            .count()
+        let tensors = self.proto.graph.iter().flat_map(|g| &g.initializer);
+        tensors.filter(|t| is_external(t)).count()
+    }
+
+    /// Refuse models that keep weights outside the ONNX file.
+    #[cfg(feature = "calibration")]
+    fn require_inline_tensors(&self) -> Result<()> {
+        let mut tensors = self.proto.graph.iter().flat_map(|g| &g.initializer);
+        match tensors.find(|t| is_external(t)) {
+            Some(tensor) => Err(external_weight_error(&tensor.name)),
+            None => Ok(()),
+        }
     }
 
     /// Extract the quantizable FP32 weight tensors from the model's initializers.
@@ -577,6 +603,18 @@ impl OnnxModel {
         }
 
         weights
+    }
+
+    /// Names of the inputs that a caller has to provide.
+    ///
+    /// Older models list their weights in [`ModelInfo::inputs`] too. Those are left out here.
+    pub fn required_inputs(&self) -> Vec<String> {
+        let Some(graph) = &self.proto.graph else {
+            return Vec::new();
+        };
+        let weights: HashSet<_> = graph.initializer.iter().map(|t| &t.name).collect();
+        let inputs = graph.input.iter().map(|i| &i.name);
+        inputs.filter(|i| !weights.contains(i)).cloned().collect()
     }
 
     /// Count standard-domain nodes of an operator type, including activation QDQ.

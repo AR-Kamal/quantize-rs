@@ -58,7 +58,8 @@ The policy follows [ONNX MatMul](https://onnx.ai/onnx/operators/onnx__MatMul.htm
 
 Saving raises the model's opset when the quantized weights need it: to 10 for
 per-tensor weights, 13 for per-channel weights and 21 for native INT4. ONNX changed
-some operators along the way, so saving converts them too:
+some operators along the way, so saving converts them too. Conv calibration does the same
+before it runs the model, always to opset 13 or newer.
 
 - Attributes that became inputs, such as the axes of ReduceMean, Squeeze and
   Unsqueeze, the limits of Clip, and the settings of Slice, Pad, Split and TopK.
@@ -70,6 +71,10 @@ some operators along the way, so saving converts them too:
   scales while running, saving splits it into two and adds Max and Min nodes.
 - Upsample, Scatter, RoiAlign, GridSample and DFT, which were renamed or changed
   their defaults.
+
+Files before IR version 4, which usually belong to opset 8 or older, must list every weight as a
+model input. The saved file has a newer IR version, where such a list would let callers replace
+the weights, so it contains them as constants only.
 
 These cannot be converted. Saving returns an error and writes no file:
 

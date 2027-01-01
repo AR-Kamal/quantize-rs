@@ -43,7 +43,7 @@ CLASSES = {"n01440764": 0, "n02102040": 217, "n02979186": 482, "n03000684": 491,
            "n03394916": 566, "n03417042": 569, "n03425413": 571, "n03445777": 574, "n03888257": 701}
 SEED = 2026
 # Suffixes accepted after a method name, such as "default+int8+unmerged".
-SUFFIXES = {"int8": ["--activation-type", "int8"], "unmerged": ["--no-fold-batch-norm"], "pertensor": ["--per-tensor"]}
+SUFFIXES = {"int8": ["--activation-type", "int8"], "unmerged": ["--no-fold-batch-norm"], "pertensor": ["--per-tensor"], "baseline": []}
 PER_CHANNEL = ["--per-channel", "--symmetric"]
 # name: (file, sha256, preprocessing)
 MODELS = {
@@ -177,11 +177,12 @@ def command(argv):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--baseline", type=Path, help='quantize-rs binary of an earlier version, used for methods with the suffix "+baseline"')
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=Path("target/vision-evaluation"))
     parser.add_argument("--models", nargs="+", choices=MODELS, default=list(MODELS))
     parser.add_argument("--skip-folded", action="store_true", help="evaluate only the graphs as converted")
-    parser.add_argument("--methods", nargs="+", default=["minmax", "percentile:99.99", "mse"], help='calibration methods to compare; "default" omits --method, suffixes "+int8", "+unmerged" and "+pertensor" select INT8 activations, keep BatchNormalization and use asymmetric per-tensor weights')
+    parser.add_argument("--methods", nargs="+", default=["minmax", "percentile:99.99", "mse"], help='calibration methods to compare; "default" omits --method, suffixes "+int8", "+unmerged" and "+pertensor" select INT8 activations, keep BatchNormalization and use asymmetric per-tensor weights, "+baseline" uses the --baseline binary')
     parser.add_argument("--images", type=int, default=0, help="number of val images; 0 means all")
     parser.add_argument("--first-image", type=int, default=0, help="skip this many val images")
     parser.add_argument("--calibration-samples", type=int, default=100)
@@ -190,7 +191,10 @@ def main():
     args = parser.parse_args()
     if not 0 < args.calibration_samples <= 1000 or min(args.images, args.first_image, args.latency_runs) < 0 or args.jobs < 1 or args.latency_runs % 10:
         parser.error("calibration-samples must be 1..1000; images/first-image/latency-runs >= 0; latency-runs a multiple of 10; jobs >= 1")
+    if any("baseline" in m.split("+") for m in args.methods) != bool(args.baseline):
+        parser.error('--baseline and a method with the suffix "+baseline" need each other')
     root, binary = args.output_dir.resolve(), args.binary.resolve(strict=True)
+    baseline = args.baseline and args.baseline.resolve(strict=True)
     work = root / "models"
     work.mkdir(parents=True, exist_ok=True)
     prepare_images(root, args.download)
@@ -232,7 +236,8 @@ def main():
                 choice = [] if base == "default" else ["--method", base]
                 choice += [flag for e in extra for flag in SUFFIXES[e]]
                 choice += [] if "pertensor" in extra else PER_CHANNEL
-                command([binary, "calibrate", fp32, "-o", path, "--data", samples, *choice, *flags])
+                tool = baseline if "baseline" in extra else binary
+                command([tool, "calibrate", fp32, "-o", path, "--data", samples, *choice, *flags])
                 built.append((graph, f"calibrated_{method}", path))
         return built
 
@@ -288,7 +293,7 @@ def main():
                               "onnxruntime": ort.__version__, "numpy": np.__version__,
                               "provider": "CPUExecutionProvider", "intra_op_threads": 1,
                               "session_config": CPU_SESSION_CONFIG},
-              "binary_sha256": sha256(binary), "source_sha256": {m: MODELS[m][1] for m in args.models},
+              "binary_sha256": sha256(binary), **({"baseline_sha256": sha256(baseline)} if baseline else {}), "source_sha256": {m: MODELS[m][1] for m in args.models},
               "results": results}
     (root / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 

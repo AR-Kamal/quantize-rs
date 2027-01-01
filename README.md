@@ -35,7 +35,7 @@ version history and migration notes.
 | Workflow | What is quantized | Entry points | Requirements |
 |----------|-------------------|--------------|--------------|
 | Weight-only INT8 / INT4 | Direct Conv, MatMul, and Gemm weight initializers | CLI `quantize` / `batch`, Python `quantize`, Rust `Quantizer` | Inline FP32 weights; no calibration dataset |
-| Static Conv INT8 | Selected Conv weights and activation boundaries | CLI `calibrate`, Python `quantize_with_calibration`, Rust `quantize_static` | Representative data, opset >= 13, one fixed FP32 NCHW input with batch 1 |
+| Static Conv INT8 | Selected Conv weights and activation boundaries | CLI `calibrate`, Python `quantize_with_calibration`, Rust `quantize_static` | Representative data, one FP32 NCHW input with batch size 1 or an open batch size |
 | Experimental matrix INT8 | Selected MatMul/Gemm weights and activation boundaries | CLI `calibrate-matrix`, Rust `quantize_static_matrix` | Restricted graphs, representative data, one fixed FP32 `[1,K]` input |
 
 Weight quantization supports per-tensor or per-channel scales, symmetric or
@@ -80,6 +80,10 @@ See the [Python API reference](README_PYTHON.md) for installation and usage deta
 [dependencies]
 quantize-rs = "0.11"
 ```
+
+If Cargo stops with `kstring@2.0.5 requires rustc 1.96.0`, run
+`cargo update kstring --precise 2.0.2`. This affects projects on the 2021 edition with an
+older Rust version. On the 2024 edition, Cargo picks a compatible version itself.
 
 The `calibration` feature is enabled by default. Disable default features for a
 weight-only build. Optional features include `python`, `mmap`, and
@@ -171,8 +175,12 @@ Use `SaveOptions::default().with_native_int4(true)` with
 ## Activation calibration
 
 For a supported Conv model, prepare representative preprocessed FP32 samples in
-an NPY file shaped `[samples,C,H,W]`. The model input must be fixed `[1,C,H,W]`.
-Measure accuracy on a separate held-out dataset.
+an NPY file shaped `[samples,C,H,W]`. Measure accuracy on a separate held-out dataset.
+
+The model needs one FP32 image input. After 0.11.1, its batch and image sizes may be
+[open](CALIBRATION.md#input-sizes) and stay open in the saved model, and
+[older opsets](CALIBRATION.md#older-opsets) from 7 on are converted. Version 0.11 needs a fixed
+`[1,C,H,W]` input and opset 13.
 
 ```bash
 quantize-rs calibrate cnn.onnx --data samples.npy -o cnn_int8.onnx
@@ -188,10 +196,11 @@ quantize_rs.quantize_with_calibration(
 )
 ```
 
-Methods include `minmax`, `percentile`, `percentile:NN`, `entropy`, and `mse`. Since
-0.11.0 the default is `percentile:99.99`; in 0.10.0 it was `minmax` in Python and Rust
-and `percentile` (99.9) in the CLI. `minmax` can lose a lot of accuracy on MobileNet-style
-models; see the [vision evaluation](eval/VISION_EVALUATION.md) and compare methods on your model.
+Calibration tries several ways to choose the activation ranges and keeps the one whose outputs
+are closest to the FP32 model. The CLI prints these differences, Python returns them, and both
+warn if even the best one is large. To choose yourself, set `--method` (Python: `method`) to
+`minmax`, `percentile`, `percentile:NN`, `entropy` or `mse`. Versions after 0.11.1 do this; 0.11
+always used `percentile:99.99`. See [choosing a method](CALIBRATION.md#choosing-a-method).
 Activation ranges come from real inference; weight ranges come from the weights.
 Since 0.11.0, `calibrate` and `quantize_with_calibration` use symmetric per-channel weights by
 default; `--per-tensor` (Python: `per_channel=False`) selects one scale per weight tensor, which
@@ -199,7 +208,9 @@ was slower on every evaluated model. Rust callers choose with `QuantConfig::with
 Activations use scalar asymmetric UINT8
 parameters; `--activation-type int8` (Python: `activation_type="int8"`) restores the signed
 activations written by 0.10.0. With per-channel weights, BatchNormalization is
-[merged into Conv](CALIBRATION.md#batchnormalization). Missing data and unsupported layouts return errors.
+[merged into Conv](CALIBRATION.md#batchnormalization). A ReLU whose output is quantized next is
+[replaced by that quantization](CALIBRATION.md#relu-and-relu6) (after 0.11.1). Missing data and
+unsupported layouts return errors.
 
 **Calibration in 0.11 writes different models than 0.10** with the same command; the
 [changelog](CHANGELOG.md) lists how to keep each earlier setting. Since 0.10, calibration
@@ -245,17 +256,23 @@ configuration-file workflows.
   reached indirectly through Reshape/Transpose stay FP32. Conflicting shared
   uses are rejected. Subgraph capture analysis is unsupported. See
   [operator selection and axes](OPERATOR_QUANTIZATION.md).
-- **Inline ONNX tensors.** External tensor data files are unsupported. Export
-  weights inline where model size permits. PyTorch and TensorFlow models must
-  first be exported to ONNX.
+- **One ONNX file.** Weights in a separate file (external data) are unsupported. Newer PyTorch
+  versions write one by default: pass `external_data=False` to `torch.onnx.export`, or join the
+  files in Python with `onnx.save(onnx.load("model.onnx"), "one-file.onnx")`. PyTorch and
+  TensorFlow models must first be exported to ONNX.
 - **Restricted calibration.** Static paths reject unsupported input layouts,
   existing QDQ, custom domains, subgraphs, external tensors, and ONNX sections
   that cannot be preserved. tract's operator support also limits calibration.
+- **Not every CNN survives calibration.** Of 19 tested models, EfficientNet-B0 lost 26 points of
+  accuracy and MobileNetV3-Small 66. `calibrate` warns when the outputs differ a lot from the
+  FP32 model. With some layers left in FP32, these two lost 1.3 and 1.7 points; see
+  [how to do it](CALIBRATION.md#if-the-output-error-is-high).
 - **ONNX round-trip limits.** Weight-only saving does not preserve local functions,
   sparse initializers, or training information; loading emits a warning when
   these sections are present. Outputs that depend on them may be invalid.
-- **Static INT8 on CPU.** Configure ORT with `session.x64quantprecision=1` to
-  avoid integer saturation on x64 CPUs without VNNI. See
+- **Static INT8 on older x64 CPUs.** Without VNNI, calibrated models can return wrong
+  outputs unless you set ONNX Runtime's option `session.x64quantprecision=1`. Do not set it on
+  other CPUs, where it can double the time per image. See
   [CPU runtime precision](CALIBRATION.md#cpu-runtime-precision).
 - **Runtime-dependent precision.** Weight-only output inserts DequantizeLinear
   nodes without explicitly quantizing activations. A runtime may use FP32 kernels
@@ -277,18 +294,24 @@ were slower than their FP32 baselines on the measured machine.
 | MNIST CNN, calibrated Conv INT8 | 98.91% top-1 vs 98.90% FP32 on 10,000 test images | 18,172 vs 26,143 bytes | [CNN methodology and results](eval/CNN_EVALUATION.md) |
 | GPT-2, symmetric per-channel weight INT8 | 37.2634 perplexity vs 36.6704 FP32 on a fixed 32,768-token prefix | 56.68% smaller | [GPT-2 coverage and results](eval/GPT2_EVALUATION.md) |
 
-Calibrated vision models with the 0.11 defaults, on 2,625 Imagenette images and one x64 CPU
-with VNNI. All three ran faster than FP32 with one thread; MobileNetV2 lost about two points of
-accuracy:
+Calibrated vision models with the default settings, on 2,625 Imagenette images and one x64 CPU
+with VNNI. All three ran faster than FP32 with one thread and lost up to about one point of
+accuracy. The last column is this version; 0.11 is shown for comparison:
 
-| Model | FP32 top-1, latency | Calibrated top-1, latency |
-|-------|---------------------|---------------------------|
-| ResNet-18 | 75.31%, 32.4 ms | 75.24%, 13.5 ms |
-| MobileNetV2 | 78.21%, 9.7 ms | 76.00%, 8.4 ms |
-| SqueezeNet | 59.66%, 7.0 ms | 58.55%, 4.8 ms |
+| Model | FP32 top-1, latency | Calibrated with 0.11 | Calibrated, after 0.11.1 |
+|-------|---------------------|----------------------|--------------------------|
+| ResNet-18 | 75.31%, 30.5 ms | 75.24%, 12.7 ms | 75.31%, 10.6 ms |
+| MobileNetV2 | 78.21%, 8.7 ms | 76.00%, 7.7 ms | 77.37%, 4.7 ms |
+| SqueezeNet | 59.66%, 6.3 ms | 58.55%, 4.4 ms | 59.09%, 3.4 ms |
 
-Compare the two columns only; the test set makes absolute accuracy incomparable to published
-numbers. See the [vision evaluation](eval/VISION_EVALUATION.md) for methods and limits.
+Compare the columns only with each other; the test set makes absolute accuracy incomparable to
+published numbers. See the [vision evaluation](eval/VISION_EVALUATION.md) for methods and limits.
+
+Other networks gain more or less. Of [18 calibrated models](eval/VISION_EVALUATION.md#speed-of-18-models),
+those made of Conv and ReLU ran 1.1 to 3.5 times as fast as FP32. Networks with SiLU, HardSwish or
+GELU gain little. With ONNX Runtime 1.32, whose FP32 kernels are faster, EfficientNet-B0 and
+YOLOX-nano are even slower after calibration (0.7x to 0.8x). Measure your own model with the
+runtime that you use.
 
 The reports include dataset scope, model hashes, runtime settings, latency,
 process memory, and reproduction commands. They establish bounded regression

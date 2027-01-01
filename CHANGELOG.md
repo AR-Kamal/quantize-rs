@@ -7,6 +7,104 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Behavioral change:** static Conv calibration now removes a ReLU or ReLU6 whose output is
+  quantized next, because quantizing from zero upward cuts off the same values. Before, the Conv
+  output was quantized once before the ReLU and once after it. Operators such as Add now also read
+  the quantized value of an activation that they share with a selected Conv, if that lets them run
+  on integers. On the tested x64 CPU with one thread, MobileNetV2 took 4.6 ms instead of 7.6 ms
+  (FP32 8.7 ms) and ResNet-18 11.0 ms instead of 12.6 ms (FP32 30.0 ms); SqueezeNet did not change.
+  MobileNetV2 accuracy was 77.37% instead of 76.00% (FP32 78.21%). There is no option for the old
+  output. `validate` and `benchmark` account for the removed nodes. See
+  [ReLU and ReLU6](CALIBRATION.md#relu-and-relu6) and the
+  [measurements](eval/VISION_EVALUATION.md#removing-relu).
+- **Behavioral change:** if the input and the output of a MaxPool are both quantized, they now
+  share the range of the input. ONNX Runtime can then run the MaxPool on integers instead of
+  converting to floating point and back. GoogLeNet and SqueezeNet took 18 to 26% less time per
+  image, and five other networks with such a MaxPool 2 to 14% less. The outputs are slightly closer
+  to the FP32 model, and accuracy did not change measurably. See [MaxPool](CALIBRATION.md#maxpool)
+  and the [measurements](eval/VISION_EVALUATION.md#one-range-for-maxpool). With all changes
+  together, none of [18 models](eval/VISION_EVALUATION.md#speed-of-18-models) is measurably slower
+  than with 0.11.
+- **Behavioral change:** without a method, static Conv calibration now compares `minmax`,
+  `percentile:99.999` and `percentile:99.99` on up to 32 of your samples and uses the one whose
+  outputs are closest to the FP32 model. Before, it always used `percentile:99.99`. On 2,625
+  images, SqueezeNet lost 0.57 points of accuracy instead of 0.88, ResNet-18 lost nothing instead
+  of 0.08, and MobileNetV2 did not change (-0.84). Over 19 models, the new choice was 0.2
+  points better on average and never worse. Calibrating with 100 samples took 1.4 to 7.3 seconds
+  longer (21 to 53%). Pass `percentile:99.99` for the old behavior and speed. Matrix calibration
+  keeps `minmax`. See [choosing a method](CALIBRATION.md#choosing-a-method).
+- Python `quantize_with_calibration` returns a `CalibrationReport` instead of `None`.
+- The README explains how to fix the error `kstring@2.0.5 requires rustc 1.96.0`, which some Rust
+  projects get when they add quantize-rs.
+
+### Added
+
+- Calibration without a method reports how far the outputs of each compared method are from the
+  FP32 model, and warns if even the best one differs by more than 30%. This reveals models that do
+  not survive calibration, such as EfficientNet-B0 and MobileNetV3-Small, without labeled data.
+  The guide shows [how to keep their sensitive layers in FP32](CALIBRATION.md#if-the-output-error-is-high),
+  which reduced the loss from 26 and 66 points to 1.3 and 1.7.
+- `--method auto` (CLI) and `method="auto"` (Python), which are the new defaults, and
+  `quantize_static_with_report` and `CalibrationReport` (Rust).
+- Static Conv calibration accepts models with an open batch size, number of channels, height or
+  width, such as PyTorch exports with `dynamic_axes`. It uses the shape of the samples, and the
+  saved model keeps the open sizes. Models whose input was given a fixed size later work, too. See
+  [input sizes](CALIBRATION.md#input-sizes).
+- Static Conv calibration accepts models at opset 7 to 12 and saves them at opset 13. See
+  [older opsets](CALIBRATION.md#older-opsets).
+- `OnnxModel::required_inputs` (Rust): the model inputs without a stored value.
+- `eval/speed_check.py` compares the speed of 18 vision models with an earlier version. A workflow
+  that is started by hand runs it on x64 and ARM.
+
+### Fixed
+
+- Calibrated models lost accuracy in ONNX Runtime if the source also listed its weights as model
+  inputs, as older exporters did. ONNX Runtime 1.22 ignores the bias of an integer Conv that is
+  not a constant, which raised the output error of SqueezeNet from 6.1% to 18.8%. Listed values
+  that a quantized range depends on, such as weights and biases, are now constants in the
+  calibrated model. Callers can still replace others, such as a score threshold after the last
+  Conv. 0.11.0 and 0.11.1 are affected; calibrate such models again.
+- Files before IR version 4 must list every weight as a model input. Quantizing them raised the
+  IR version, which turned these constants into values that callers could replace and that ONNX
+  Runtime optimizes less. They are no longer listed.
+- Activation ranges behind a `Resize` with linear interpolation were too wide, because tract
+  extrapolates at the border of the image. PyTorch writes this operator for bilinear upsampling
+  with its default `align_corners=False`, as segmentation models do. In a published matting
+  model, 8 of 69 ranges were wrong, by up to 47%. Ranges behind a nearest-neighbor `Resize` with
+  `nearest_mode=ceil` could be wrong, too.
+- ONNX Runtime 1.22 could not open calibrated models that first limit their input with a `Clip`, and
+  some that have a `Clip` after an operator such as `Add` or `LeakyRelu`. Two ReLUs in a row after
+  an `Add` had the same effect. Quantization now replaces these nodes, unless another operator
+  needs their precise output.
+- Calibrated models could be wrong if an `AveragePool` has both `ceil_mode` and
+  `count_include_pad`, as PyTorch writes for `AvgPool2d(ceil_mode=True)`. On integers, ONNX Runtime
+  also counts pixels outside the image, which made small test models wrong by 28 to 41%. Without
+  padding, calibrated models now average the same pixels as PyTorch. With padding, calibration
+  prints a warning. See [AveragePool](CALIBRATION.md#averagepool).
+- An `AveragePool` that lists its default `dilations` no longer makes the calibrated model
+  unreadable for ONNX Runtime.
+- A pruned Conv channel could lose its bias in ONNX Runtime if a Constant node or an Identity
+  provides the bias.
+- Models with PyTorch's `F.pad` or a `Resize` with `pytorch_half_pixel`, which PyTorch wrote for
+  older opsets, no longer stop calibration. Some models with a `GatherND` no longer fill the memory
+  of the computer.
+- ONNX Runtime could not open some quantized models that came from opset 11 or 12: those with a
+  `Resize` to a fixed size that also list their stored values as model inputs.
+- `validate` and `benchmark` compare the inputs that a user has to provide, and `validate` fails if
+  they differ. Before, they also counted weights that are listed as inputs. They also notice a
+  missing BatchNormalization that calibration did not merge.
+- Errors about weights in a separate file say how to put them into the model. PyTorch's newer
+  exporter writes such a file by default. Weights that were already moved into the model are
+  accepted, even if their entry still names that file.
+- Errors during calibration name their cause. The warning about an opset that is newer than tract
+  was tested with appears once and says what to do.
+- The guides told everyone to set ONNX Runtime's option `session.x64quantprecision` for calibrated
+  models. It is only needed on x64 CPUs without VNNI. On other CPUs, it doubles the time per image
+  since ONNX Runtime 1.25, so remove it there. See
+  [CPU runtime precision](CALIBRATION.md#cpu-runtime-precision).
+
 ## [0.11.1] - 2026-12-26
 
 ### Changed

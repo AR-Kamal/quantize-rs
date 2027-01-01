@@ -12,5 +12,11 @@ pyarrow>=14.0.0  # required WikiText-2 test Parquet; no fallback corpus
 # (opset 14) so onnxscript is NOT required.
 torch>=2.0.0
 
+# speed_check.py; must match the torch version
+torchvision>=0.15.0
+
+# vision_evaluation.py
+pillow>=9.0.0
+
 # The GPT-2 evaluator reads the checksum-pinned test Parquet directly.
 # The datasets package is not required.

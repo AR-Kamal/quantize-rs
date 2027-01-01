@@ -321,28 +321,20 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
         / original_file_size.max(1) as f64
         * 100.0;
     let compression = original_size as f32 / quantized_size.max(1) as f32;
-    // QDQ adds one DequantizeLinear per quantized weight and removes the
-    // weight from `graph.input` (when it appeared there).  Compare against
+    // QDQ adds one DequantizeLinear per quantized weight.  Compare against
     // the expected post-transform shape, not the pre-transform shape.
     let num_dq_nodes = quantized_model.count_nodes_by_op("DequantizeLinear");
     let num_q_nodes = quantized_model.count_nodes_by_op("QuantizeLinear");
-    let merged = merged_batch_norms(&original_model, &quantized_model);
+    let replaced = original_model.replaced_nodes(&quantized_model);
     let added = added_upgrade_nodes(&original_model, &quantized_model);
     let expected_quantized_nodes = if is_qdq {
-        (original_info.num_nodes + num_dq_nodes + num_q_nodes + added).saturating_sub(merged)
+        (original_info.num_nodes + num_dq_nodes + num_q_nodes + added)
+            .saturating_sub(replaced.len())
     } else {
         original_info.num_nodes
     };
-    let expected_quantized_inputs = if is_qdq {
-        original_info
-            .inputs
-            .len()
-            .saturating_sub(quantized_weight_info.len() + BATCH_NORM_PARAMETERS * merged)
-    } else {
-        original_info.inputs.len()
-    };
     let structure_match = quantized_info.num_nodes == expected_quantized_nodes
-        && quantized_info.inputs.len() >= expected_quantized_inputs
+        && quantized_model.required_inputs() == original_model.required_inputs()
         && original_info.outputs.len() == quantized_info.outputs.len();
 
     if json_mode {
@@ -351,8 +343,8 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
             quantized_path: quantized,
             original_nodes: original_info.num_nodes,
             quantized_nodes: quantized_info.num_nodes,
-            original_inputs: original_info.inputs.len(),
-            quantized_inputs: quantized_info.inputs.len(),
+            original_inputs: original_model.required_inputs().len(),
+            quantized_inputs: quantized_model.required_inputs().len(),
             original_outputs: original_info.outputs.len(),
             quantized_outputs: quantized_info.outputs.len(),
             is_qdq,
@@ -381,8 +373,8 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
     );
     println!(
         "  Inputs:      {} vs {}",
-        original_info.inputs.len(),
-        quantized_info.inputs.len()
+        original_model.required_inputs().len(),
+        quantized_model.required_inputs().len()
     );
     println!(
         "  Outputs:     {} vs {}",
@@ -449,15 +441,6 @@ pub fn benchmark(original: &str, quantized: &str, format: &str) -> Result<()> {
     Ok(())
 }
 
-/// scale, B, mean and variance, which older models also list as graph inputs.
-const BATCH_NORM_PARAMETERS: usize = 4;
-
-/// BatchNormalization nodes that calibration merged into Conv.
-fn merged_batch_norms(original: &OnnxModel, quantized: &OnnxModel) -> usize {
-    let count = |m: &OnnxModel| m.count_nodes_by_op("BatchNormalization");
-    count(original).saturating_sub(count(quantized))
-}
-
 /// Nodes added to keep the old meaning of Softmax and Resize when the opset was raised.
 fn added_upgrade_nodes(original: &OnnxModel, quantized: &OnnxModel) -> usize {
     if original.info().opset_version >= 13 || quantized.info().opset_version < 13 {
@@ -491,7 +474,10 @@ pub fn calibrate(
     if native_int4 || bits != 8 || layer_bits.values().any(|b| *b != 8) {
         anyhow::bail!("static activation quantization supports INT8 only; use quantize for INT4 or mixed precision");
     }
-    let method: CalibrationMethod = method_str.parse()?;
+    let method: Option<CalibrationMethod> = match method_str {
+        "auto" => None,
+        name => Some(name.parse()?),
+    };
     let options = quantize_rs::StaticQuantizationOptions::default()
         .with_activation_type(activation_type.parse()?)
         .with_fold_batch_norm(fold_batch_norm);
@@ -513,7 +499,7 @@ pub fn calibrate(
         bits,
         per_channel,
         symmetric,
-        calibration_method: Some(method),
+        calibration_method: method,
         excluded_layers: excluded_layers.to_vec(),
         min_elements,
         layer_bits: layer_bits.clone(),
@@ -522,7 +508,20 @@ pub fn calibrate(
         "Calibrating INT8 Conv activations from {} samples...",
         dataset.len()
     );
-    quantize_rs::quantize_static_with_options(input_path, output_path, &dataset, config, options)?;
+    let calibration = quantize_rs::quantize_static_with_report(
+        input_path,
+        output_path,
+        &dataset,
+        config,
+        options,
+    )?;
+    if !calibration.output_errors.is_empty() {
+        println!("Output error against FP32 on these samples:");
+        for (method, error) in &calibration.output_errors {
+            println!("  {method}: {:.2}%", 100.0 * error);
+        }
+        println!("Using {}", calibration.method);
+    }
     let report = OnnxModel::load(output_path)?.validate_connectivity();
     if !report.valid {
         anyhow::bail!("saved model has invalid connectivity: {}", report.summary());
@@ -632,14 +631,19 @@ pub fn validate(
     let is_qdq = !quantized_weight_info.is_empty();
     let num_dq_nodes = quantized_model.count_nodes_by_op("DequantizeLinear");
     let num_q_nodes = quantized_model.count_nodes_by_op("QuantizeLinear");
-    let merged = merged_batch_norms(&original_model, &quantized_model);
 
     if is_qdq {
+        let replaced = original_model.replaced_nodes(&quantized_model);
+        let count = |op: &str| replaced.iter().filter(|r| **r == op).count();
+        let (merged, relus) = (count("BatchNormalization"), count("Relu") + count("Clip"));
         let added = added_upgrade_nodes(&original_model, &quantized_model);
-        let expected_nodes =
-            (original_info.num_nodes + num_dq_nodes + num_q_nodes + added).saturating_sub(merged);
+        let kept_nodes = (original_info.num_nodes + added).saturating_sub(replaced.len());
+        let expected_nodes = kept_nodes + num_dq_nodes + num_q_nodes;
         if merged > 0 {
             phuman!("  {merged} BatchNormalization nodes merged into Conv");
+        }
+        if relus > 0 {
+            phuman!("  {relus} Relu or Clip nodes replaced by quantization");
         }
         if added > 0 {
             phuman!("  {added} nodes added to keep Softmax or Resize unchanged at the new opset");
@@ -648,7 +652,7 @@ pub fn validate(
             phuman!(
                 "✓ Node count: {} ({} original + {} Q/DQ nodes)",
                 quantized_info.num_nodes,
-                original_info.num_nodes + added - merged,
+                kept_nodes,
                 num_dq_nodes + num_q_nodes
             );
         } else {
@@ -656,7 +660,7 @@ pub fn validate(
                 "⚠  Node count: {} (expected {} = {} + {} Q/DQ nodes)",
                 quantized_info.num_nodes,
                 expected_nodes,
-                (original_info.num_nodes + added).saturating_sub(merged),
+                kept_nodes,
                 num_dq_nodes + num_q_nodes
             );
         }
@@ -671,31 +675,18 @@ pub fn validate(
         validation_passed = false;
     }
 
-    // QDQ removes weight names from graph.input to avoid "duplicate definition"
-    if is_qdq {
-        let expected_inputs = original_info
-            .inputs
-            .len()
-            .saturating_sub(quantized_weight_info.len() + BATCH_NORM_PARAMETERS * merged);
-        if quantized_info.inputs.len() >= expected_inputs {
-            phuman!(
-                "✓ Input count: {} (weight inputs removed for QDQ)",
-                quantized_info.inputs.len()
-            );
-        } else {
-            phuman!(
-                "⚠  Input count: {} (expected >= {})",
-                quantized_info.inputs.len(),
-                expected_inputs
-            );
-        }
-    } else if original_info.inputs.len() == quantized_info.inputs.len() {
-        phuman!("✓ Input count matches: {}", original_info.inputs.len());
+    // Older models also list weights as inputs, and quantization may drop those.
+    let (original_inputs, quantized_inputs) = (
+        original_model.required_inputs(),
+        quantized_model.required_inputs(),
+    );
+    if original_inputs == quantized_inputs {
+        phuman!("✓ Input count matches: {}", original_inputs.len());
     } else {
         phuman!(
-            "✗ Input count mismatch: {} vs {}",
-            original_info.inputs.len(),
-            quantized_info.inputs.len()
+            "✗ Inputs differ: {} vs {}",
+            original_inputs.join(", "),
+            quantized_inputs.join(", ")
         );
         validation_passed = false;
     }
@@ -913,8 +904,8 @@ pub fn validate(
             quantized_path,
             original_nodes: original_info.num_nodes,
             quantized_nodes: quantized_info.num_nodes,
-            original_inputs: original_info.inputs.len(),
-            quantized_inputs: quantized_info.inputs.len(),
+            original_inputs: original_model.required_inputs().len(),
+            quantized_inputs: quantized_model.required_inputs().len(),
             original_outputs: original_info.outputs.len(),
             quantized_outputs: quantized_info.outputs.len(),
             is_qdq,

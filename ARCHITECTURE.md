@@ -16,10 +16,16 @@ See [CALIBRATION.md](CALIBRATION.md) for its precise restrictions and migration.
 | `src/onnx_utils/opset.rs` | Raising the opset and converting the operators that changed |
 | `src/onnx_utils/calibrated.rs` | Static Conv eligibility, activation QDQ insertion, collision-free activation names and transactional candidate transform |
 | `src/onnx_utils/batch_norm.rs` | Merging BatchNormalization into per-channel Conv weights before calibration |
+| `src/onnx_utils/readers.rs` | Deciding which operators read the quantized value of a tensor and which its FP32 value |
+| `src/onnx_utils/relu.rs` | Removing ReLU, ReLU6 and Clip nodes that the quantization after them replaces |
+| `src/onnx_utils/replaced.rs` | Telling the nodes that calibration replaced from lost ones, for `validate` and `benchmark` |
 | `src/onnx_utils/matrix_calibrated.rs` | Experimental MatMul/Gemm eligibility, fixed `[1,K]` input validation and calibration planning |
 | `src/onnx_utils/quantization_nodes.rs` | Internal protobuf builders and native INT4 wire packing |
-| `src/calibration/static_quantization.rs` | Public `quantize_static` orchestration and representative dataset validation |
+| `src/calibration/static_quantization.rs` | Public `quantize_static` orchestration, dataset validation and automatic choice of the range method |
+| `src/calibration/output_error.rs` | Difference between the outputs of a quantized model and its FP32 source, measured with tract |
 | `src/calibration/inference.rs` | tract inference, original tensor labels and activation statistics collection |
+| `src/calibration/resize.rs` | Linear and `ceil` nearest `Resize` for tract, computed as in ONNX Runtime |
+| `src/calibration/operators.rs` | Other operators that tract gets wrong: DequantizeLinear before a Softmax, and GatherND |
 | `src/calibration/stats.rs` | Histograms and MinMax/Percentile/Entropy/MSE range optimization |
 | `src/calibration/mod.rs` | FP32 sample datasets, `.npy` and optional safetensors input |
 | `src/config.rs` | YAML/TOML weight-only configurations |
@@ -54,14 +60,25 @@ rank-based/axis-0 behavior. See [the operator policy](OPERATOR_QUANTIZATION.md).
 
 ```text
 quantize_static(input_path, output_path, dataset, config)
-  -> validate fixed single FP32 NCHW input and representative finite samples
-  -> calibration_plan: select supported Conv weights and their tensor edges
+  -> validate the single FP32 NCHW input and representative finite samples
+  -> convert_for_calibration: raise opset 7 to 12 to 13; inference then uses this copy, not the file
+  -> calibration_plan: select supported Conv weights
+  -> fold_batch_norm and remove_redundant_relus: simplify the graph around these Conv nodes
+  -> calibration_plan: updated weights and their tensor edges
+  -> pooled_tensors: MaxPool outputs that take over the range of the MaxPool input
   -> Quantizer::new(config): quantize weights from their own ranges
   -> ActivationEstimator::for_tensors: expose only selected activation edges
   -> real tract inference and tensor-name-keyed activation statistics
+  -> compare_methods, only without a configured method: build the model for each candidate
+     method in memory, run it with tract and keep the method with the smallest output error
   -> save_calibrated: build candidate model with activation QDQ
   -> validate connectivity, insert weight DQ, reuse atomic writer
 ```
+
+`Source` in `src/calibration/inference.rs` is the FP32 model that inference reads: the input
+file, or the encoded model if its opset was raised. `fix_input_shape` in the same file gives the
+sizes that the model input leaves open the values of the samples. Only the copy for inference
+changes, so the saved model stays flexible.
 
 tract does not label source outlets automatically, so the estimator explicitly
 labels them using original input names. Computational tensor labels are resolved
@@ -72,13 +89,27 @@ statistics to weights. Standalone `ActivationEstimator` also reports tensor name
 With per-channel weights, `src/onnx_utils/batch_norm.rs` first merges BatchNormalization
 into the selected Conv nodes. The Conv takes the BatchNormalization output name, so inference
 on the source file still yields the right statistics for every remaining tensor.
-Before saving, `fit_conv_biases` in `src/onnx_utils/calibrated.rs` raises weight scales that
-would overflow the INT32 bias of an integer Conv.
+`src/onnx_utils/relu.rs` does the same for a ReLU or ReLU6 whose output is quantized next: the
+node before it takes the ReLU output name. That tensor is only correct again once it is
+quantized from zero upward, so its name is passed to `save_calibrated` in `Activations::rectified`.
+A Clip with other limits can only be removed after the QDQ pairs are in place, because only the
+final range shows whether it changes anything (`remove_redundant_clips`).
 
-Each selected Conv input receives scalar UINT8 QDQ (INT8 on request), shared by selected consumers
-of that edge. A selected upstream Conv output already has QDQ and is reused.
-Conv outputs are renamed internally and restored by DQ, preserving original
-public output names and downstream references. Q/DQ nodes are inserted in
+In `src/onnx_utils/calibrated.rs`, `pooled_tensors` finds the MaxPool outputs that take over the
+range of the MaxPool input. `Activations::params` looks them up, so the QDQ pairs, the bias scales
+and the simulated model below all use the same range. Before saving, `fit_conv_biases` raises
+weight scales that would overflow the INT32 bias of an integer Conv.
+
+To compare range methods, `encode_simulated` in the same file builds the graph that would be
+saved, but stores the rounded weights as FP32. tract 0.21 applies the first scale of a
+per-channel DequantizeLinear to every channel, so it cannot run the saved model correctly.
+
+Each selected Conv input receives scalar UINT8 QDQ (INT8 on request). Rounding has to gain
+something, so another operator reads the quantized value only if that lets it, or the operator
+before it, run on integers. `QuantizedEdges` in `src/onnx_utils/readers.rs` decides this, also for
+the removal of ReLUs. A selected upstream Conv output already has QDQ and is reused.
+Conv outputs and tensors that lost their ReLU are renamed internally and restored by DQ,
+preserving original public output names and downstream references. Q/DQ nodes are inserted in
 execution order. Generated activation names avoid existing graph names and
 planned weight-QDQ names. Activation zero-point initializers have UINT8 or INT8 dtype;
 scales have FP32 dtype, and ranges include zero.
@@ -128,7 +159,7 @@ memory optimization.
 
 Unsupported external data and unpreserved sections are errors in static
 calibration. The older weight-only save path retains its warning-based behavior.
-The static path requires opset >= 13 rather than attempting broad version migration.
+The Conv path converts older models with `onnx_utils/opset.rs`; the matrix path requires opset 13.
 
 ## Validation
 
@@ -142,8 +173,9 @@ operators explicitly. The Conv entry point still selects Conv only. See
 - `tests/integration.rs` covers weight saving, errors and rejection of legacy
   calibrated-weight calls.
 - `tests/static_calibration.rs` runs actual tract inference on generated graphs;
-  it checks dataset sensitivity, weight independence, per-channel settings,
-  filtering, shared edges, naming collisions and failure preservation.
+  it checks dataset sensitivity, weight independence, per-channel settings, the automatic
+  choice of a method, open input sizes, older opsets, filtering, shared edges, naming collisions
+  and failure preservation.
 - `tests/operator_selection.rs` covers weight roles, inferred axes, sharing,
   filters and mixed-bit propagation; `eval/operator_axes_smoke_test.py` checks
   MatMul/Gemm serialization, ONNX Runtime optimization parity and Python routing.
@@ -156,10 +188,17 @@ operators explicitly. The Conv entry point still selects Conv only. See
   schemas and fails if an operator that changed has no test.
 - `eval/calibration_smoke_test.py` checks static Conv output accuracy on held-out
   synthetic samples with ORT optimizations enabled and disabled, all four range
-  methods, CLI reports and Python API parity.
+  methods, CLI reports and Python API parity. It also measures the reported output errors in ORT,
+  and runs models with open sizes on other batch and image sizes, at several opsets.
 - `eval/cnn_evaluation.py` compares all three variants on labeled image data.
   The MNIST preset uses 1,000 training examples and all 10,000 held-out test images.
   See [the evaluation report](eval/CNN_EVALUATION.md) for results and limitations.
+- `eval/vision_evaluation.py` measures accuracy and latency of three pretrained networks on
+  labeled images. See [the vision report](eval/VISION_EVALUATION.md).
+- `eval/speed_check.py` compares the speed of 18 calibrated networks with an earlier version and
+  fails if one is more than 10% slower. Run it before a release, or start
+  `.github/workflows/speed.yml`, which does the same on x64 and ARM. `test_speed_check.py` covers
+  its decisions.
 - `eval/benchmark_gpt2.py` delegates to `gpt2_evaluation.py` for a pinned WikiText-2
   INT8 evaluation. `weight_coverage.py` audits candidates and verifies them against
   actual Rust QDQ output, including unchanged initializers. Separate processes

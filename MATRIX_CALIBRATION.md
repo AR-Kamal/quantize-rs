@@ -96,9 +96,9 @@ no model download is needed. They cover independent weight ranges, calibration
 dataset sensitivity, transpose axes, sharing, selection filters, preserved public
 outputs/unselected tensors and failures that preserve existing output files.
 
-Cases requiring integer fusion use the shared
+On x64 CPUs without VNNI, cases requiring integer fusion use the shared
 [CPU precision setting](CALIBRATION.md#cpu-runtime-precision) to avoid integer
-saturation on x64 CPUs without VNNI. JSON reports record `session_config` for
+saturation. JSON reports record `session_config` for
 each case. Graph fusion and the integer-kernel requirements remain enabled.
 
 Runtime checks use NumPy seed 917, 256 uniform calibration samples in `[-2,2]`

@@ -168,6 +168,45 @@ fn matrix_defaults_are_minmax_and_signed_activations() {
 }
 
 #[test]
+fn only_values_after_the_last_quantized_one_stay_replaceable() {
+    // Every stored value is a model input too, so callers may replace it.
+    let mut source = model(true, false);
+    let g = source.graph.as_mut().unwrap();
+    g.node[0].input.push("bias".into());
+    g.node[0].output[0] = "scores".into();
+    g.node.push(pb::NodeProto {
+        op_type: "Add".into(),
+        input: vec!["scores".into(), "offset".into()],
+        output: vec!["Y".into()],
+        ..Default::default()
+    });
+    for name in ["bias", "offset"] {
+        g.initializer.push(pb::TensorProto {
+            name: name.into(),
+            dims: vec![2],
+            data_type: DataType::Float as i32,
+            float_data: vec![0.5, -0.5],
+            ..Default::default()
+        });
+    }
+    let listed: Vec<_> = g
+        .initializer
+        .iter()
+        .map(|t| value(&t.name, &t.dims))
+        .collect();
+    g.input.extend(listed);
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("in.onnx"), dir.path().join("out.onnx"));
+    std::fs::write(&src, source.encode_to_vec()).unwrap();
+    let (input, output) = (src.to_str().unwrap(), dst.to_str().unwrap());
+    quantize_static_matrix(input, output, &data(1.), config()).unwrap();
+    assert_eq!(
+        OnnxModel::load(&dst).unwrap().info().inputs,
+        ["X", "offset"]
+    );
+}
+
+#[test]
 fn compatible_shared_weights_and_inputs_reuse_qdq() {
     let mut source = model(false, false);
     let g = source.graph.as_mut().unwrap();

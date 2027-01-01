@@ -14,6 +14,9 @@ use crate::calibration::stats::ActivationStats;
 use crate::calibration::CalibrationDataset;
 use crate::onnx_utils::OnnxModel;
 
+/// Newest opset that tract 0.21 is tested with.
+const TRACT_OPSET: i64 = 18;
+
 // ===========================================================================
 // Public API
 // ===========================================================================
@@ -65,19 +68,26 @@ impl ActivationEstimator {
     /// on disk. We re-parse that file with tract. If the model was constructed
     /// programmatically or the file no longer exists, this will fail.
     pub fn from_path(model: OnnxModel, onnx_path: &str) -> Result<Self> {
-        Self::prepare(model, onnx_path, None)
+        Self::prepare(model, &Source::file(onnx_path, None), None)
     }
 
-    pub(crate) fn for_tensors(model: OnnxModel, onnx_path: &str, names: &[String]) -> Result<Self> {
-        Self::prepare(model, onnx_path, Some(names))
+    pub(super) fn for_tensors(model: OnnxModel, source: &Source, names: &[String]) -> Result<Self> {
+        Self::prepare(model, source, Some(names))
     }
 
-    fn prepare(model: OnnxModel, onnx_path: &str, names: Option<&[String]>) -> Result<Self> {
+    fn prepare(model: OnnxModel, source: &Source, names: Option<&[String]>) -> Result<Self> {
+        let opset = model.info().opset_version;
+        if opset > TRACT_OPSET {
+            log::warn!(
+                "the model uses opset {opset}, but tract, which runs it for calibration, is only \
+                 tested up to opset {TRACT_OPSET}. Compare the accuracy of the result with the \
+                 original model"
+            );
+        }
         // --- Load with tract ---
-        let mut tract_model =
-            load_tract_model(onnx_path).map_err(|e| QuantizeError::Calibration {
-                reason: format!("tract failed to load ONNX model '{}': {e}", onnx_path),
-            })?;
+        let mut tract_model = source.load().map_err(|e| QuantizeError::Calibration {
+            reason: format!("tract failed to load ONNX model '{}': {e:#}", source.path),
+        })?;
 
         // tract labels computational outputs but names sources by ONNX input
         // name. Give those input outlets explicit labels as well.
@@ -85,7 +95,7 @@ impl ActivationEstimator {
             let label = tract_model.nodes[outlet.node].name.clone();
             tract_model.set_outlet_label(outlet, label).map_err(|e| {
                 QuantizeError::Calibration {
-                    reason: format!("failed to label model input: {e}"),
+                    reason: format!("failed to label model input: {e:#}"),
                 }
             })?;
         }
@@ -115,13 +125,13 @@ impl ActivationEstimator {
         tract_model
             .set_output_outlets(&outlets?)
             .map_err(|e| QuantizeError::Calibration {
-                reason: format!("failed to expose activation tensors: {e}"),
+                reason: format!("failed to expose activation tensors: {e:#}"),
             })?;
         let optimized_model =
             tract_model
                 .into_optimized()
                 .map_err(|e| QuantizeError::Calibration {
-                    reason: format!("tract optimization failed: {e}"),
+                    reason: format!("tract optimization failed: {e:#}"),
                 })?;
         if optimized_model.outputs.len() != output_names.len() {
             return Err(QuantizeError::Calibration {
@@ -133,7 +143,7 @@ impl ActivationEstimator {
             optimized_model
                 .into_runnable()
                 .map_err(|e| QuantizeError::Calibration {
-                    reason: format!("tract failed to create runnable plan: {e}"),
+                    reason: format!("tract failed to create runnable plan: {e:#}"),
                 })?;
 
         Ok(Self {
@@ -230,7 +240,7 @@ impl ActivationEstimator {
             .tract_model
             .run(tvec!(input_tensor.into()))
             .map_err(|e| QuantizeError::Calibration {
-                reason: format!("tract inference failed on calibration sample: {e}"),
+                reason: format!("tract inference failed on calibration sample: {e:#}"),
             })?;
 
         // --- Update statistics for each output ---
@@ -309,18 +319,165 @@ impl ActivationEstimator {
 // Helpers
 // ===========================================================================
 
-/// Load a model for inference, working around operator forms tract 0.21 rejects.
-fn load_tract_model(path: &str) -> TractResult<InferenceModel> {
-    let framework = tract_onnx::onnx();
-    let mut proto = framework.proto_model_for_path(path)?;
+/// The FP32 model that calibration runs.
+pub(super) struct Source<'a> {
+    pub(super) path: &'a str,
+    /// The encoded model, if it had to be converted and therefore differs from the file.
+    pub(super) converted: Option<Vec<u8>>,
+    /// Input shape of the samples, for models that leave sizes open.
+    pub(super) input_shape: Option<Vec<usize>>,
+}
+
+impl<'a> Source<'a> {
+    pub(super) fn file(path: &'a str, input_shape: Option<Vec<usize>>) -> Self {
+        Self {
+            path,
+            converted: None,
+            input_shape,
+        }
+    }
+
+    pub(super) fn load(&self) -> TractResult<InferenceModel> {
+        let onnx = tract_onnx::onnx();
+        let (proto, directory) = match &self.converted {
+            Some(bytes) => (onnx.proto_model_for_read(&mut &bytes[..])?, None),
+            None => {
+                // The directory resolves external tensor files.
+                let directory = std::path::Path::new(self.path).parent();
+                (onnx.proto_model_for_path(self.path)?, directory)
+            }
+        };
+        let directory = directory.and_then(|p| p.to_str());
+        prepare_tract_model(proto, directory, self.input_shape.as_deref())
+    }
+}
+
+/// Load a model for inference from its encoded bytes. Frees them early, as they can be large.
+pub(super) fn decode_tract_model(
+    bytes: Vec<u8>,
+    input_shape: &[usize],
+) -> TractResult<InferenceModel> {
+    let proto = tract_onnx::onnx().proto_model_for_read(&mut &bytes[..])?;
+    drop(bytes);
+    prepare_tract_model(proto, None, Some(input_shape))
+}
+
+/// Like tract's `model_for_path`, but works around operator forms that tract 0.21 rejects or
+/// misreads and gives open input sizes the values of `input_shape`.
+fn prepare_tract_model(
+    mut proto: pb::ModelProto,
+    directory: Option<&str>,
+    input_shape: Option<&[usize]>,
+) -> TractResult<InferenceModel> {
+    if let Some(shape) = input_shape {
+        fix_input_shape(&mut proto, shape);
+    }
     bypass_inference_dropout(&mut proto);
-    // The rest matches `model_for_path`. The directory resolves external tensor files.
-    let directory = std::path::Path::new(path).parent().and_then(|p| p.to_str());
-    let parsed = framework.parse(&proto, directory)?;
+    adapt_operators(&mut proto);
+    let mut onnx = tract_onnx::onnx();
+    super::resize::register(&mut onnx.op_register);
+    super::operators::register(&mut onnx.op_register);
+    let parsed = onnx.parse(&proto, directory)?;
     if let Some(name) = parsed.unresolved_inputs.first() {
         tract_core::internal::bail!("could not resolve input '{name}'");
     }
     Ok(parsed.model)
+}
+
+/// Replace the sizes that the model input leaves open. Only the inference copy changes.
+///
+/// tract needs fixed sizes to resolve what models compute from them, such as the target of a
+/// Reshape. Shapes recorded for other tensors may name the open sizes and would contradict the
+/// fixed ones, so they are dropped. tract works them out again. Some models have such shapes even
+/// though the size of their input was fixed later.
+fn fix_input_shape(proto: &mut pb::ModelProto, shape: &[usize]) {
+    use pb::{tensor_shape_proto::dimension::Value::DimValue, type_proto::Value::TensorType};
+    let is_open =
+        |dim: &pb::tensor_shape_proto::Dimension| !matches!(dim.value, Some(DimValue(n)) if n > 0);
+    let Some(graph) = proto.graph.as_mut() else {
+        return;
+    };
+    let initializers: HashSet<&str> = graph.initializer.iter().map(|t| t.name.as_str()).collect();
+    let mut inputs = graph.input.iter_mut();
+    let input = inputs.find(|i| !initializers.contains(i.name.as_str()));
+    let Some(TensorType(tensor)) = input
+        .and_then(|i| i.r#type.as_mut())
+        .and_then(|t| t.value.as_mut())
+    else {
+        return;
+    };
+    let mut was_open = false;
+    let dims = tensor.shape.iter_mut().flat_map(|s| &mut s.dim);
+    for (dim, size) in dims.zip(shape) {
+        if is_open(dim) {
+            dim.value = Some(DimValue(*size as i64));
+            was_open = true;
+        }
+    }
+    let has_open_size = |value: &pb::ValueInfoProto| {
+        let shape = match value.r#type.as_ref().and_then(|t| t.value.as_ref()) {
+            Some(TensorType(tensor)) => tensor.shape.as_ref(),
+            _ => None,
+        };
+        shape.is_some_and(|shape| shape.dim.iter().any(is_open))
+    };
+    graph
+        .value_info
+        .retain(|value| !was_open && !has_open_size(value));
+}
+
+/// Rewrite operators that tract 0.21 misreads. Only the inference copy changes.
+fn adapt_operators(proto: &mut pb::ModelProto) {
+    let mut opsets = proto.opset_import.iter();
+    let default = opsets.find(|o| matches!(o.domain.as_str(), "" | "ai.onnx"));
+    let opset = default.map_or(1, |o| o.version);
+    let Some(graph) = proto.graph.as_mut() else {
+        return;
+    };
+    let is_empty = |t: &pb::TensorProto| t.dims.contains(&0);
+    let constants = graph.node.iter().filter(|n| {
+        let mut values = n.attribute.iter().filter_map(|a| a.t.as_ref());
+        n.op_type == "Constant" && values.any(is_empty)
+    });
+    let initializers = graph.initializer.iter().filter(|t| is_empty(t));
+    let empty: HashSet<String> = constants
+        .flat_map(|n| n.output.iter().cloned())
+        .chain(initializers.map(|t| t.name.clone()))
+        .collect();
+    for node in &mut graph.node {
+        let int = |name: &str| node.attribute.iter().find(|a| a.name == name).map(|a| a.i);
+        match node.op_type.as_str() {
+            // With ceil_mode, the last window may end outside the input. PyTorch averages over the
+            // part inside. tract also counts the rest if count_include_pad is set. Without
+            // padding, that attribute has no other effect. The saved model loses it as well.
+            "AveragePool" if int("ceil_mode") == Some(1) => {
+                let padded = |a: &pb::AttributeProto| match a.name.as_str() {
+                    "pads" => a.ints.iter().any(|&pad| pad != 0),
+                    "auto_pad" => !matches!(&a.s[..], b"" | b"NOTSET" | b"VALID"),
+                    _ => false,
+                };
+                if !node.attribute.iter().any(padded) {
+                    node.attribute.retain(|a| a.name != "count_include_pad");
+                }
+            }
+            // PyTorch writes empty tensors for roi and scales up to opset 12, which requires these
+            // inputs. In later opsets, tract then returns the input unchanged. An empty name says
+            // the same.
+            "Resize" if opset >= 13 => {
+                for input in node.input.iter_mut().skip(1) {
+                    if empty.contains(input) {
+                        input.clear();
+                    }
+                }
+            }
+            _ => {}
+        }
+        // An empty name stands for an omitted input. tract counts those at the end as missing, for
+        // example if a Pad does not set its value.
+        while node.input.last().is_some_and(String::is_empty) {
+            node.input.pop();
+        }
+    }
 }
 
 /// Turn Dropout nodes with a ratio or training-mode input into Identity.
@@ -423,8 +580,9 @@ fn extract_f32_data(tensor: &Tensor) -> Result<Vec<f32>> {
 // ===========================================================================
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use pb::attribute_proto::AttributeType;
 
     #[test]
     fn dropout_is_bypassed_only_when_it_cannot_change_the_data() {
@@ -494,6 +652,146 @@ mod tests {
                     ("Dropout", inputs.len())
                 );
             }
+        }
+    }
+
+    pub(in crate::calibration) fn int(name: &str, i: i64) -> pb::AttributeProto {
+        pb::AttributeProto {
+            name: name.into(),
+            r#type: AttributeType::Int as i32,
+            i,
+            ..Default::default()
+        }
+    }
+
+    fn ints(name: &str, ints: &[i64]) -> pb::AttributeProto {
+        pb::AttributeProto {
+            name: name.into(),
+            r#type: AttributeType::Ints as i32,
+            ints: ints.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    /// Run one operator with tract, as calibration does. It reads `x`.
+    pub(in crate::calibration) fn run_node(
+        version: i64,
+        op: &str,
+        inputs: &[&str],
+        attributes: Vec<pb::AttributeProto>,
+        initializer: Vec<pb::TensorProto>,
+        x: Tensor,
+    ) -> Tensor {
+        let operator = node(op, inputs, "y", attributes);
+        run_nodes(version, vec![operator], initializer, x)
+    }
+
+    pub(in crate::calibration) fn node(
+        op: &str,
+        inputs: &[&str],
+        output: &str,
+        attribute: Vec<pb::AttributeProto>,
+    ) -> pb::NodeProto {
+        pb::NodeProto {
+            name: output.into(),
+            op_type: op.into(),
+            input: inputs.iter().map(|i| i.to_string()).collect(),
+            output: vec![output.into()],
+            attribute,
+            ..Default::default()
+        }
+    }
+
+    /// Compute `y` from `x` with several operators.
+    pub(in crate::calibration) fn run_nodes(
+        version: i64,
+        node: Vec<pb::NodeProto>,
+        initializer: Vec<pb::TensorProto>,
+        x: Tensor,
+    ) -> Tensor {
+        let dims = |shape: &[usize]| {
+            let dim = shape.iter().map(|&d| pb::tensor_shape_proto::Dimension {
+                value: Some(pb::tensor_shape_proto::dimension::Value::DimValue(d as i64)),
+                ..Default::default()
+            });
+            pb::TypeProto {
+                value: Some(pb::type_proto::Value::TensorType(pb::type_proto::Tensor {
+                    elem_type: pb::tensor_proto::DataType::Float as i32,
+                    shape: Some(pb::TensorShapeProto { dim: dim.collect() }),
+                })),
+                ..Default::default()
+            }
+        };
+        let proto = pb::ModelProto {
+            opset_import: vec![pb::OperatorSetIdProto {
+                // The same as an empty name.
+                domain: "ai.onnx".into(),
+                version,
+            }],
+            graph: Some(pb::GraphProto {
+                input: vec![pb::ValueInfoProto {
+                    name: "x".into(),
+                    r#type: Some(dims(x.shape())),
+                    ..Default::default()
+                }],
+                output: vec![pb::ValueInfoProto {
+                    name: "y".into(),
+                    ..Default::default()
+                }],
+                initializer,
+                node,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let model = prepare_tract_model(proto, None, None).unwrap();
+        let model = model.into_optimized().unwrap().into_runnable().unwrap();
+        model.run(tvec!(x.into())).unwrap().remove(0).into_tensor()
+    }
+
+    #[test]
+    fn windows_that_end_outside_the_input_average_the_part_inside() {
+        // 1 to 9 in three rows. Windows cover four pixels, two, or one at the end. EfficientNet
+        // from Hugging Face averages everything with one huge window.
+        let x = Tensor::from_shape(&[1, 1, 3, 3], &[1f32, 2., 3., 4., 5., 6., 7., 8., 9.]).unwrap();
+        for (opset, kernel, expected) in [
+            (13, 2, vec![3.0, 4.5, 7.5, 9.0]),
+            (19, 2, vec![3.0, 4.5, 7.5, 9.0]),
+            (19, 1280, vec![5.0]),
+        ] {
+            let attributes = vec![
+                ints("kernel_shape", &[kernel, kernel]),
+                ints("strides", &[kernel, kernel]),
+                ints("pads", &[0; 4]),
+                int("ceil_mode", 1),
+                int("count_include_pad", 1),
+            ];
+            let y = run_node(opset, "AveragePool", &["x"], attributes, vec![], x.clone());
+            assert_eq!(y.as_slice::<f32>().unwrap(), expected, "opset {opset}");
+        }
+    }
+
+    #[test]
+    fn omitted_inputs_at_the_end_do_not_count() {
+        // PyTorch writes `F.pad` like this. The missing value means zero.
+        let pads = pb::TensorProto {
+            name: "pads".into(),
+            dims: vec![4],
+            data_type: pb::tensor_proto::DataType::Int64 as i32,
+            int64_data: vec![0, 1, 0, 0],
+            ..Default::default()
+        };
+        let x = tensor2(&[[1f32, 2.0]]);
+        for opset in [11, 13, 18] {
+            let y = run_node(
+                opset,
+                "Pad",
+                &["x", "pads", ""],
+                vec![],
+                vec![pads.clone()],
+                x.clone(),
+            );
+            assert_eq!(y, tensor2(&[[0f32, 1.0, 2.0]]), "opset {opset}");
         }
     }
 

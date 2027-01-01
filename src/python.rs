@@ -40,6 +40,42 @@ struct ModelInfo {
     outputs: Vec<String>,
 }
 
+/// What quantize_with_calibration() chose and measured
+#[cfg(feature = "calibration")]
+#[pyclass(module = "quantize_rs")]
+struct CalibrationReport {
+    #[pyo3(get)]
+    method: String,
+    #[pyo3(get)]
+    output_errors: std::collections::BTreeMap<String, f64>,
+}
+
+#[cfg(feature = "calibration")]
+#[pymethods]
+impl CalibrationReport {
+    #[new]
+    fn new(method: String, output_errors: std::collections::BTreeMap<String, f64>) -> Self {
+        Self {
+            method,
+            output_errors,
+        }
+    }
+
+    /// Lets `copy` and `pickle` work, for example to return the report from another process.
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+        let arguments = (slf.getattr("method")?, slf.getattr("output_errors")?);
+        let arguments = arguments.into_pyobject(slf.py())?;
+        Ok((slf.get_type().into_any(), arguments.into_any()))
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "CalibrationReport(method={:?}, output_errors={:?})",
+            self.method, self.output_errors
+        )
+    }
+}
+
 // ===========================================================================
 // Core functions
 // ===========================================================================
@@ -134,14 +170,20 @@ fn quantize(
 
 /// Static INT8 activation quantization for selected Conv layers.
 ///
-/// Requires representative calibration_data (.npy), opset >= 13, and one fixed
-/// FP32 NCHW input with batch 1. Weight ranges remain weight-derived; activation
-/// ranges produce real QDQ pairs. Other operators stay floating point.
+/// Requires representative calibration_data (.npy) and one FP32 NCHW input with
+/// batch size 1 or an open batch size. Other input sizes may be open too:
+/// calibration uses those of the samples, and the saved model keeps them open.
+/// Opset 7 to 12 is converted to 13. Weight ranges remain weight-derived; activation
+/// ranges produce real QDQ pairs. Other operators stay floating point. A ReLU or
+/// ReLU6 whose output is quantized next is replaced by that quantization.
 /// excluded_layers and min_elements select Conv weights. layer_bits accepts
 /// only 8 in this path. INT4/native_int4 and random calibration are rejected.
 /// num_samples is retained for signature compatibility but unused with data.
 /// sample_shape, when supplied, must match the supplied dataset.
-/// method is minmax, percentile, percentile:NN, entropy or mse.
+/// method is auto, minmax, percentile, percentile:NN, entropy or mse. auto compares
+/// several methods and keeps the one whose outputs are closest to FP32.
+/// Returns a CalibrationReport with the method and the output error of each
+/// compared method (0.05 means 5%). Nothing is compared for other methods.
 /// activation_type is uint8 or int8; weights are always int8.
 /// per_channel=False uses one scale per weight tensor and is usually slower.
 /// symmetric only matters then; per-channel weights are always symmetric.
@@ -150,7 +192,7 @@ fn quantize(
 #[pyfunction]
 #[pyo3(signature = (
     input_path, output_path, calibration_data=None, bits=8, per_channel=true,
-    method="percentile:99.99", num_samples=100, sample_shape=None, native_int4=false,
+    method="auto", num_samples=100, sample_shape=None, native_int4=false,
     symmetric=false, excluded_layers=None, min_elements=0, layer_bits=None,
     activation_type="uint8", fold_batch_norm=true,
 ))]
@@ -172,20 +214,23 @@ fn quantize_with_calibration(
     layer_bits: Option<std::collections::HashMap<String, u8>>,
     activation_type: &str,
     fold_batch_norm: bool,
-) -> PyResult<()> {
+) -> PyResult<CalibrationReport> {
     let _ = num_samples;
     let layer_bits = layer_bits.unwrap_or_default();
     if native_int4 || bits != 8 || layer_bits.values().any(|b| *b != 8) {
         return Err(PyValueError::new_err("static activation quantization supports INT8 only; use quantize for INT4 or mixed precision"));
     }
     let data_path = calibration_data.ok_or_else(|| PyValueError::new_err("representative calibration_data (.npy) is required; random calibration has been removed"))?;
-    let method: CalibrationMethod = method
-        .parse()
-        .map_err(|e| PyValueError::new_err(format!("{e}")))?;
+    let method: Option<CalibrationMethod> = if method.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        let parsed = method.parse();
+        Some(parsed.map_err(|e| PyValueError::new_err(format!("{e}")))?)
+    };
     let activation_type: ActivationType = activation_type
         .parse()
         .map_err(|e| PyValueError::new_err(format!("{e}")))?;
-    py.allow_threads(|| -> PyResult<()> {
+    py.allow_threads(|| -> PyResult<CalibrationReport> {
         let dataset = CalibrationDataset::from_numpy(data_path)
             .map_err(|e| PyRuntimeError::new_err(format!("{e}")))?;
         if sample_shape
@@ -200,7 +245,7 @@ fn quantize_with_calibration(
             bits,
             per_channel,
             symmetric,
-            calibration_method: Some(method),
+            calibration_method: method,
             excluded_layers: excluded_layers.unwrap_or_default(),
             min_elements,
             layer_bits,
@@ -208,8 +253,17 @@ fn quantize_with_calibration(
         let options = crate::StaticQuantizationOptions::default()
             .with_activation_type(activation_type)
             .with_fold_batch_norm(fold_batch_norm);
-        crate::quantize_static_with_options(input_path, output_path, &dataset, config, options)
-            .map_err(|e| PyRuntimeError::new_err(format!("{e}")))
+        let report =
+            crate::quantize_static_with_report(input_path, output_path, &dataset, config, options)
+                .map_err(|e| PyRuntimeError::new_err(format!("{e}")))?;
+        Ok(CalibrationReport {
+            method: report.method.to_string(),
+            output_errors: report
+                .output_errors
+                .iter()
+                .map(|(method, error)| (method.to_string(), *error))
+                .collect(),
+        })
     })
 }
 
@@ -252,13 +306,18 @@ fn quantize_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Bridge Rust `log` records (quantize-rs warnings) into Python's `logging`,
     // so callers route or silence them through the standard logging API instead
     // of having stderr written from under them.  Ignore "already initialised".
-    let _ = pyo3_log::try_init();
+    // tract repeats its warnings on every load; quantize-rs reports once what matters.
+    let _ = pyo3_log::Logger::default()
+        .filter_target("tract_onnx".to_owned(), log::LevelFilter::Error)
+        .install();
 
     m.add_function(wrap_pyfunction!(quantize, m)?)?;
     #[cfg(feature = "calibration")]
     m.add_function(wrap_pyfunction!(quantize_with_calibration, m)?)?;
     m.add_function(wrap_pyfunction!(model_info, m)?)?;
     m.add_class::<ModelInfo>()?;
+    #[cfg(feature = "calibration")]
+    m.add_class::<CalibrationReport>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

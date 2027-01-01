@@ -168,49 +168,42 @@ def mixed_precision(input_path: str, output_path: str):
 def calibrate_with_real_data(input_path: str, output_path: str, data_path: str):
     """Static INT8 Conv activation quantization with representative data.
 
-    Requires opset >= 13 and one fixed FP32 NCHW input with batch 1.
+    Requires one FP32 NCHW input with batch size 1 or an open batch size.
     Compare held-out accuracy against weight-only quantization before deployment.
 
     The .npy file should have shape [num_samples, ...input_dims],
     e.g., [100, 3, 224, 224] for ImageNet models.
     """
-    quantize_rs.quantize_with_calibration(
+    report = quantize_rs.quantize_with_calibration(
         input_path,
         output_path,
         calibration_data=data_path,
-        bits=8,
-        per_channel=True,
-        method="minmax",
     )
-    print(f"Calibrated (real data, minmax): {output_path}")
+    print(f"Calibrated (real data, {report.method}): {output_path}")
 
 
 def compare_calibration_methods(input_path: str, output_dir: str, data_path: str):
-    """Compare all four calibration methods side by side.
+    """Show how far each compared method is from the FP32 model.
 
-    - minmax:     Uses observed min/max. Fast, sometimes sensitive to outliers.
-    - percentile: Clips at 99.9th percentile. Robust to outliers.
-    - entropy:    Minimizes KL divergence. Best for distributions with long tails.
-    - mse:        Minimizes mean squared error. Good general-purpose choice.
+    Calibration compares methods by itself, without labels, and keeps the best one.
+    To measure accuracy too, call it once per method, for example method="minmax".
     """
     os.makedirs(output_dir, exist_ok=True)
 
-    for method in ["minmax", "percentile", "entropy", "mse"]:
-        output_path = os.path.join(output_dir, f"model_{method}.onnx")
-        quantize_rs.quantize_with_calibration(
-            input_path,
-            output_path,
-            calibration_data=data_path,
-            method=method,
-        )
-        size_mb = os.path.getsize(output_path) / (1024 * 1024)
-        print(f"  {method:12s} -> {size_mb:.2f} MB")
+    output_path = os.path.join(output_dir, "model_calibrated.onnx")
+    report = quantize_rs.quantize_with_calibration(
+        input_path, output_path, calibration_data=data_path
+    )
+    for method, error in report.output_errors.items():
+        used = " (used)" if method == report.method else ""
+        print(f"  {method:18s} output error {100 * error:.1f}%{used}")
 
 
 def calibrate_with_explicit_shape(input_path: str, output_path: str, data_path: str):
     """Validate a supplied ImageNet-shaped dataset and use a custom percentile.
 
-    Explicit sample_shape is an assertion about data, not a dynamic-shape override.
+    sample_shape only checks the data. The samples themselves set the size that
+    calibration uses for a model with open input sizes.
     """
     quantize_rs.quantize_with_calibration(
         input_path, output_path, calibration_data=data_path,
@@ -278,17 +271,15 @@ def scenario_edge_deployment(model_path: str, output_path: str):
 def scenario_high_accuracy(model_path: str, output_path: str, data_path: str):
     """Accuracy-critical deployment (medical, finance, autonomous).
 
-    Per-channel INT8 with real calibration data and entropy method.
-    Exclude first/last layers. Minimize quantization error at every step.
+    Per-channel INT8 with real calibration data. Calibration picks the method whose
+    outputs are closest to FP32. Always confirm the accuracy on labeled held-out data.
     """
-    quantize_rs.quantize_with_calibration(
+    report = quantize_rs.quantize_with_calibration(
         model_path,
         output_path,
         calibration_data=data_path,
-        bits=8,
-        per_channel=True,
-        method="entropy",
     )
+    print(f"Used {report.method}. Output errors against FP32: {report.output_errors}")
 
 
 def scenario_batch_processing(input_dir: str, output_dir: str):
