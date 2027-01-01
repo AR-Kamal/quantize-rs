@@ -78,6 +78,8 @@ jobs:
           python -m pip install --force-reinstall --no-deps target/wheels/*.whl
       - name: ONNX Runtime weight execution
         run: python eval/ort_smoke_test.py --binary ./target/debug/quantize-rs
+      - name: Operators keep their results when the opset is raised
+        run: python eval/opset_upgrade_smoke_test.py --binary ./target/debug/quantize-rs
       - name: Evaluation regression tests
         run: python -m unittest discover -s eval -p 'test_*.py' -v
       - name: Operator selection, quantization axes and Python API checks

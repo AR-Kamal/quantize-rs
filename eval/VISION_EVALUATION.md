@@ -177,9 +177,9 @@ Neither table is part of a record.
 ## Choosing the method automatically
 
 [Full record](results/vision-auto-cpu.json): all three models as converted, on the same 2,625
-images. Without a method, the version after 0.11.1
-[compares three](../CALIBRATION.md#choosing-a-method) on 32 of the 100 calibration samples and
-uses the one with the smallest output error. The column "Automatic" is that result:
+images. Without a method, 0.12.0 [compares three](../CALIBRATION.md#choosing-a-method) on 32 of
+the 100 calibration samples and uses the one with the smallest output error. The column "Automatic"
+is that result:
 
 | Model | FP32 | 0.11.0 | `minmax` | `percentile:99.999` | `percentile:99.99` | Automatic | Automatic minus FP32, top-1 points |
 |-------|------|------|------|------|------|------|------|
@@ -257,14 +257,15 @@ the record.
 
 ## Speed of 18 models
 
-`eval/speed_check.py` compares the version after 0.11.1 with 0.11.0, using ONNX Runtime 1.22.1
+`eval/speed_check.py` compares 0.12.0 with 0.11.0, using ONNX Runtime 1.22.1
 ([full record](results/speed-x64-cpu.json)) and 1.32.0
 ([full record](results/speed-x64-cpu-ort-1.32.json)). YOLOX-nano is a published object detector.
 The others come from torchvision and have random weights, which do not affect speed. All were
 calibrated with `percentile:99.99`. "2.0x" means twice as fast as FP32; below 1.0x, calibration made
 the model slower. Two values stand for one and four threads. Only the last column is from 1.32.0.
+The records call 0.12.0 "0.11.1", because they were made before the version number changed.
 
-| Model | FP32, 1 thread | 0.11.0 | **Current** | Time against 0.11.0 | **Current** with ONNX Runtime 1.32 |
+| Model | FP32, 1 thread | 0.11.0 | **0.12.0** | Time against 0.11.0 | **0.12.0** with ONNX Runtime 1.32 |
 |-------|------|------|------|------|------|
 | ResNet-50 | 70.3 ms | 2.4x, 1.9x | **3.2x, 2.8x** | -21%, -33% | **3.0x, 2.9x** |
 | ResNet-18 | 29.2 ms | 2.5x, 1.9x | **3.0x, 2.3x** | -18%, -20% | **2.9x, 2.8x** |
@@ -297,8 +298,40 @@ the model slower. Two values stand for one and four threads. Only the last colum
   0.11.0 here, but 4% longer and 5% less time in two earlier runs. YOLOX-nano once took 9% longer.
   The script measures a model again if it looks more than 5% slower, and fails if one stays more
   than 10% slower.
-- **ARM has not been measured.** The workflow `.github/workflows/speed.yml` makes the same
-  comparison on x64 and ARM servers. It has to be started by hand and has not run yet.
+
+### On an ARM and an x64 server
+
+The workflow `.github/workflows/speed.yml` made the same comparison on two of GitHub's servers, with
+ONNX Runtime 1.32.0 and against 0.11.1, which calibrates like 0.11.0. One has an ARM CPU with four
+cores ([full record](results/speed-arm-github.json)), the other an x64 CPU with VNNI and two cores
+([full record](results/speed-x64-github.json)). Only speed was measured there, not accuracy.
+
+| Model | ARM: FP32, 1 thread | **ARM: 0.12.0** | Time against 0.11.1 | x64: FP32, 1 thread | **x64: 0.12.0** | Time against 0.11.1 |
+|-------|------|------|------|------|------|------|
+| ResNet-50 | 183.5 ms | **3.9x, 3.8x** | -12%, -23% | 54.9 ms | **3.2x, 3.2x** | -29%, -37% |
+| ResNet-18 | 84.3 ms | **3.6x, 3.5x** | -8%, -16% | 24.3 ms | **3.3x, 3.1x** | -23%, -28% |
+| Inception v3 | 258.2 ms | **3.6x, 3.3x** | -6%, -13% | 75.7 ms | **2.8x, 2.5x** | -15%, -20% |
+| GoogLeNet | 68.3 ms | **3.8x, 3.6x** | -17%, -26% | 20.1 ms | **3.0x, 2.4x** | -36%, -37% |
+| DenseNet-121 | 140.3 ms | **3.3x, 2.5x** | -8%, -10% | 43.4 ms | **1.9x, 1.3x** | -9%, -10% |
+| SqueezeNet 1.0 | 37.6 ms | **3.7x, 2.9x** | -22%, -26% | 11.4 ms | **2.4x, 1.7x** | -35%, -26% |
+| MobileNetV2 with ReLU6 | 17.9 ms | **2.4x, 2.5x** | -39%, -53% | 6.2 ms | **1.8x, 1.5x** | -44%, -53% |
+| MobileNetV2 with ReLU | 17.7 ms | **2.3x, 2.5x** | -38%, -54% | 5.0 ms | **1.5x, 1.3x** | -44%, -53% |
+| AlexNet | 39.6 ms | **2.2x, 2.3x** | -1%, -4% | 23.1 ms | **1.4x, 1.4x** | -2%, -3% |
+| ShuffleNetV2 1.0x | 7.8 ms | **2.1x, 1.5x** | -17%, -24% | 4.0 ms | **1.4x, 1.1x** | -13%, -16% |
+| MNASNet 1.0 | 22.4 ms | **3.0x, 2.8x** | -34%, -48% | 5.2 ms | **1.2x, 1.1x** | -32%, -44% |
+| MobileNetV3-Large | 16.4 ms | **2.0x, 1.6x** | -19%, -23% | 5.0 ms | **0.9x, 0.7x** | -18%, -21% |
+| EfficientNet-B0 | 35.7 ms | **1.5x, 1.0x** | 0%, 0% | 10.6 ms | **0.7x, 0.6x** | +1%, -2% |
+| YOLOX-nano | 37.1 ms | **1.2x, 0.8x** | 0%, 0% | 12.0 ms | **0.7x, 0.5x** | 0%, 0% |
+| LR-ASPP, MobileNetV3 | 27.5 ms | **2.1x, 1.8x** | -14%, -18% | 8.9 ms | **0.9x, 0.8x** | -10%, -17% |
+| ConvNeXt-Tiny | 254.0 ms | **1.1x, 1.1x** | 0%, 0% | 75.8 ms | **1.0x, 1.0x** | 0%, 0% |
+| DeepLabV3, MobileNetV3 | 97.3 ms | **3.1x, 2.9x** | -6%, -11% | 15.7 ms | **1.1x, 0.9x** | -9%, -13% |
+| RegNetY-400MF | 23.0 ms | **2.6x, 1.7x** | -20%, -27% | 12.3 ms | **1.7x, 1.2x** | -20%, -24% |
+
+- **Calibration gains more on ARM.** Networks of Conv and ReLU ran 1.5 to 3.9 times as fast as FP32.
+  The other seven reached 1.0 to 3.1 times, except YOLOX-nano with four threads (0.8x).
+- **On x64, some networks with SiLU or HardSwish get much slower.** EfficientNet-B0, YOLOX-nano,
+  MobileNetV3-Large and LR-ASPP reached only 0.5 to 0.9 times the speed of FP32 on this server.
+- **No model became slower than with 0.11.1.** The largest difference was +1%.
 
 ## Findings
 

@@ -1,0 +1,573 @@
+{
+  "created_utc": "2027-01-01T04:43:16+00:00",
+  "versions": {
+    "baseline": "quantize-rs 0.11.1",
+    "new": "quantize-rs 0.11.1"
+  },
+  "binaries_sha256": {
+    "baseline": "36cbcf61ad9796f73b29cd64ed5a854f0e43cc0eda652087c30086bedf45c5ca",
+    "new": "cdc0a597e9e7ebb210d655afc28c2e0e22954130ad9bf204fdacf2e6880c12f7"
+  },
+  "protocol": {
+    "method": "percentile:99.99",
+    "rounds": 5,
+    "seconds_per_round": 0.3,
+    "limit_percent": 10,
+    "seed": 2026,
+    "yolox_nano_sha256": "c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d"
+  },
+  "environment": {
+    "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+    "processor": "x86_64",
+    "physical_cores": 2,
+    "python": "3.11.18",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.32.0",
+    "numpy": "2.4.6",
+    "provider": "CPUExecutionProvider",
+    "session_config": {}
+  },
+  "results": [
+    {
+      "model": "resnet18",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 24.324893999960295,
+        "baseline": 9.543920999988131,
+        "new": 7.289808499990613
+      },
+      "speedup_over_fp32": {
+        "baseline": 2.5582252828855414,
+        "new": 3.336835803024403
+      },
+      "time_against_baseline": 0.7663528438693582
+    },
+    {
+      "model": "resnet18",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 12.482095499990464,
+        "baseline": 5.576801999978898,
+        "new": 4.0013660000113305
+      },
+      "speedup_over_fp32": {
+        "baseline": 2.2382174407550592,
+        "new": 3.10981662067791
+      },
+      "time_against_baseline": 0.7190922768327112
+    },
+    {
+      "model": "mobilenet_v2_relu",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 4.998831499989365,
+        "baseline": 6.086072000016429,
+        "new": 3.399395999991839
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.8189296807465095,
+        "new": 1.4703928190685525
+      },
+      "time_against_baseline": 0.5599717624320623
+    },
+    {
+      "model": "mobilenet_v2_relu",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 2.800726000003806,
+        "baseline": 4.571144499976754,
+        "new": 2.139290999991772
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.6127444722621859,
+        "new": 1.3074311226544615
+      },
+      "time_against_baseline": 0.4679989880001937
+    },
+    {
+      "model": "squeezenet1_0",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 11.367855000003146,
+        "baseline": 7.222428000005721,
+        "new": 4.683757999998761
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.5741390545615457,
+        "new": 2.4270799217222905
+      },
+      "time_against_baseline": 0.6496924933878124
+    },
+    {
+      "model": "squeezenet1_0",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 6.020175000003292,
+        "baseline": 4.7724775000119735,
+        "new": 3.5388720000355534
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.262794228655954,
+        "new": 1.7025030122279845
+      },
+      "time_against_baseline": 0.7417037586862826
+    },
+    {
+      "model": "alexnet",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 23.092915999995967,
+        "baseline": 17.169153499992262,
+        "new": 16.90604399999529
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.3497511867551153,
+        "new": 1.3648256322229613
+      },
+      "time_against_baseline": 0.9835784693303031
+    },
+    {
+      "model": "alexnet",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 11.548875000016778,
+        "baseline": 8.429002000013952,
+        "new": 8.276977999969404
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.376123116350578,
+        "new": 1.3953009178059275
+      },
+      "time_against_baseline": 0.9722829631426223
+    },
+    {
+      "model": "convnext_tiny",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 75.77796900000067,
+        "baseline": 75.64545599996109,
+        "new": 75.83509500000218
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.001387007071583,
+        "new": 0.9981613856305284
+      },
+      "time_against_baseline": 1.0018994267155064
+    },
+    {
+      "model": "convnext_tiny",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 40.92390149997982,
+        "baseline": 40.892212000017025,
+        "new": 40.95645149999427
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.0013696373286594,
+        "new": 0.9992052534137521
+      },
+      "time_against_baseline": 1.0020150702539525
+    },
+    {
+      "model": "deeplabv3_mobilenet_v3_large",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 15.676439999992908,
+        "baseline": 15.998619999891162,
+        "new": 14.549414999919463
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.9798620131048524,
+        "new": 1.0712660676702792
+      },
+      "time_against_baseline": 0.9127022257820923
+    },
+    {
+      "model": "deeplabv3_mobilenet_v3_large",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 8.22052600005918,
+        "baseline": 10.263372000054005,
+        "new": 9.022705000006681
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.8009576189985051,
+        "new": 0.9086131978441706
+      },
+      "time_against_baseline": 0.8722804441218135
+    },
+    {
+      "model": "densenet121",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 43.39775199991891,
+        "baseline": 25.663814500035187,
+        "new": 23.147789000063312
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.6910094171643661,
+        "new": 1.8647929009665243
+      },
+      "time_against_baseline": 0.9062510710524987
+    },
+    {
+      "model": "densenet121",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 24.026933999948596,
+        "baseline": 20.26955500002714,
+        "new": 18.318249999992986
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.1853705717721197,
+        "new": 1.316963396262981
+      },
+      "time_against_baseline": 0.9040992791443873
+    },
+    {
+      "model": "efficientnet_b0",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 10.636368000064067,
+        "baseline": 15.069678499969541,
+        "new": 15.35769099996287
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.709400875048136,
+        "new": 0.7132976111215354
+      },
+      "time_against_baseline": 1.0058558747970487
+    },
+    {
+      "model": "efficientnet_b0",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 6.091334000075221,
+        "baseline": 11.22319899991453,
+        "new": 11.04492600006779
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.5429756487048312,
+        "new": 0.5522592685395097
+      },
+      "time_against_baseline": 0.9841156697080665
+    },
+    {
+      "model": "googlenet",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 20.095752999964134,
+        "baseline": 10.50621800004592,
+        "new": 6.717872999956853
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.9231106759702004,
+        "new": 2.997191295370354
+      },
+      "time_against_baseline": 0.6380001823656591
+    },
+    {
+      "model": "googlenet",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 10.803293000037684,
+        "baseline": 7.102489000033074,
+        "new": 4.443475999948987
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.5205658889293265,
+        "new": 2.430485165233263
+      },
+      "time_against_baseline": 0.6256223698379956
+    },
+    {
+      "model": "inception_v3",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 75.67783000001782,
+        "baseline": 32.01240850000886,
+        "new": 27.39637699994546
+      },
+      "speedup_over_fp32": {
+        "baseline": 2.363922570944943,
+        "new": 2.762588753987087
+      },
+      "time_against_baseline": 0.8531185092678986
+    },
+    {
+      "model": "inception_v3",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 40.302346499970554,
+        "baseline": 19.966544499993688,
+        "new": 15.925494999919465
+      },
+      "speedup_over_fp32": {
+        "baseline": 2.0125854526312987,
+        "new": 2.523273342536981
+      },
+      "time_against_baseline": 0.7976089703415882
+    },
+    {
+      "model": "lraspp_mobilenet_v3_large",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 8.933151500002623,
+        "baseline": 10.88677849998021,
+        "new": 9.833269000068867
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.8204177398281647,
+        "new": 0.9068865605421605
+      },
+      "time_against_baseline": 0.9032241250305332
+    },
+    {
+      "model": "lraspp_mobilenet_v3_large",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 5.017587999986972,
+        "baseline": 7.599967999965429,
+        "new": 6.329499000059968
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.6614798983937763,
+        "new": 0.7929885919810519
+      },
+      "time_against_baseline": 0.8326294888555728
+    },
+    {
+      "model": "mnasnet1_0",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 5.225830500023676,
+        "baseline": 6.505411999967237,
+        "new": 4.415628499998547
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.8033050789173684,
+        "new": 1.1844988771085112
+      },
+      "time_against_baseline": 0.6791976098209638
+    },
+    {
+      "model": "mnasnet1_0",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 2.9260679999651984,
+        "baseline": 4.709754000032262,
+        "new": 2.6318430000173976
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.6237777359486993,
+        "new": 1.115763776931444
+      },
+      "time_against_baseline": 0.557058454306747
+    },
+    {
+      "model": "mobilenet_v2",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 6.17411300004278,
+        "baseline": 6.06561900002589,
+        "new": 3.415145999952074
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.0216420333912328,
+        "new": 1.806921371356833
+      },
+      "time_against_baseline": 0.5614296743629964
+    },
+    {
+      "model": "mobilenet_v2",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 3.2313990000147896,
+        "baseline": 4.566207999971539,
+        "new": 2.1345905000202947
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.7066060779961078,
+        "new": 1.5166334568542903
+      },
+      "time_against_baseline": 0.4667897859580992
+    },
+    {
+      "model": "mobilenet_v3_large",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 5.007261000059771,
+        "baseline": 6.84685350000791,
+        "new": 5.612098500023421
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.7226578092526241,
+        "new": 0.8846074494103134
+      },
+      "time_against_baseline": 0.8212375947575131
+    },
+    {
+      "model": "mobilenet_v3_large",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 2.957175999995343,
+        "baseline": 5.305952500009425,
+        "new": 4.18398600004366
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.5584843364745404,
+        "new": 0.7068369444616914
+      },
+      "time_against_baseline": 0.789600274354548
+    },
+    {
+      "model": "regnet_y_400mf",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 12.276381999981822,
+        "baseline": 9.07438199999433,
+        "new": 7.285022000019126
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.3526399909876958,
+        "new": 1.6852741483195048
+      },
+      "time_against_baseline": 0.8008208251054872
+    },
+    {
+      "model": "regnet_y_400mf",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 6.8434030000616985,
+        "baseline": 7.2389155000109895,
+        "new": 5.5055430000265915
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.9454298782727715,
+        "new": 1.2406999636424632
+      },
+      "time_against_baseline": 0.7603435901387501
+    },
+    {
+      "model": "resnet50",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 54.90754850001167,
+        "baseline": 23.802197999998498,
+        "new": 17.084319999980835
+      },
+      "speedup_over_fp32": {
+        "baseline": 2.307844650743616,
+        "new": 3.2166626473910735
+      },
+      "time_against_baseline": 0.7120968185353943
+    },
+    {
+      "model": "resnet50",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 29.050708999989183,
+        "baseline": 14.580543999954898,
+        "new": 9.167107999928703
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.9924297063318794,
+        "new": 3.169015680868506
+      },
+      "time_against_baseline": 0.6304466852726128
+    },
+    {
+      "model": "shufflenet_v2_x1_0",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 3.959891499960122,
+        "baseline": 3.354651999984526,
+        "new": 2.934621999997944
+      },
+      "speedup_over_fp32": {
+        "baseline": 1.1721102708619158,
+        "new": 1.3522621643728285
+      },
+      "time_against_baseline": 0.8729209467895784
+    },
+    {
+      "model": "shufflenet_v2_x1_0",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 2.83066349999217,
+        "baseline": 3.131387500047822,
+        "new": 2.6478795000457467
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.904233427812057,
+        "new": 1.0727714227168668
+      },
+      "time_against_baseline": 0.8443440806757094
+    },
+    {
+      "model": "yolox_nano",
+      "threads": 1,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 11.996670000030463,
+        "baseline": 17.76957799995671,
+        "new": 17.782229999966148
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.681496066409879,
+        "new": 0.6757456785832077
+      },
+      "time_against_baseline": 1.0038230765377654
+    },
+    {
+      "model": "yolox_nano",
+      "threads": 4,
+      "rounds": 5,
+      "milliseconds": {
+        "fp32": 7.620880500041949,
+        "baseline": 14.824845000021014,
+        "new": 14.749888000039846
+      },
+      "speedup_over_fp32": {
+        "baseline": 0.5134736908506642,
+        "new": 0.5131929241435587
+      },
+      "time_against_baseline": 0.9981298626231143
+    }
+  ],
+  "too_slow": []
+}
