@@ -199,8 +199,8 @@ let report = quantize_static_with_report("model.onnx", "calibrated.onnx", &sampl
 println!("{}: {:?}", report.method, report.output_errors);
 ```
 
-**Changed after 0.11.1:** 0.11 used `percentile:99.99` for every model. Set it to keep those
-results. In 0.10.0 the default was `minmax` in Python and Rust and `percentile` (99.9) in the
+**Changed in 0.12.0:** 0.11 used `percentile:99.99` for every model. Set it to keep that
+method. In 0.10.0 the default was `minmax` in Python and Rust and `percentile` (99.9) in the
 CLI. `calibrate-matrix` and `quantize_static_matrix` still default to `minmax` and cannot choose.
 
 ## Activation type
@@ -278,7 +278,7 @@ Every other Clip, such as one from -1 to 1 or one that limits the model input, i
 nothing else reads its output and quantization cuts off the same values. The same applies to
 several ReLUs in a row. ONNX Runtime 1.22 often cannot open a model that keeps such nodes.
 
-**Changed after 0.11.1:** earlier versions kept every ReLU and Clip, and only selected Conv nodes
+**Changed in 0.12.0:** earlier versions kept every ReLU and Clip, and only selected Conv nodes
 read the quantized value of a shared input.
 
 ## MaxPool
@@ -301,7 +301,7 @@ model averages only the pixels inside, like PyTorch. The FP32 model does the sam
 If such an AveragePool also has padding, ONNX Runtime can compute it wrongly on integers.
 Calibration then prints a warning.
 
-**Changed after 0.11.1:** earlier versions measured a separate range for the MaxPool output.
+**Changed in 0.12.0:** earlier versions measured a separate range for the MaxPool output.
 
 ## Input sizes
 
@@ -317,7 +317,7 @@ does fix must match the samples.
 A fixed batch size other than 1 is rejected. Export the model again with batch size 1 or an open
 batch size.
 
-**Changed after 0.11.1:** earlier versions required fixed sizes.
+**Changed in 0.12.0:** earlier versions required fixed sizes.
 
 ## Older opsets
 
@@ -326,7 +326,7 @@ saved at opset 13. The input file does not change. The conversion is the one tha
 quantization uses; [its limits](OPERATOR_QUANTIZATION.md#older-opsets) apply here too, and a model
 that cannot be converted returns an error.
 
-**Changed after 0.11.1:** earlier versions required opset 13.
+**Changed in 0.12.0:** earlier versions required opset 13.
 
 ## Migration from v0.9
 
@@ -403,7 +403,7 @@ equal, leave it out. The option selects slower kernels that cannot overflow. Sin
 ONNX Runtime also uses them on CPUs with VNNI. There, they return the same outputs but take twice
 as long: a calibrated ResNet-18 needed 22 ms per image instead of 10 ms.
 
-**Changed after 0.11.1:** this guide recommended the option for every CPU.
+**Changed in 0.12.0:** this guide recommended the option for every CPU.
 
 See ORT's [quantization guidance](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html)
 and [session configuration definition](https://github.com/microsoft/onnxruntime/blob/v1.32.0/include/onnxruntime/core/session/onnxruntime_session_options_config_keys.h).

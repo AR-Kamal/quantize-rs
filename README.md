@@ -19,7 +19,7 @@ Smaller model files do not guarantee faster inference. Accuracy, execution
 precision, and memory use depend on the model, runtime, and hardware. See the
 [recorded evaluations](#evaluation-results) for measured results and limitations.
 
-These examples describe the **0.11 API**. See the [changelog](CHANGELOG.md) for
+These examples describe the **0.12 API**. See the [changelog](CHANGELOG.md) for
 version history and migration notes.
 
 > **Scope:** quantize-rs is designed and validated primarily for
@@ -78,7 +78,7 @@ See the [Python API reference](README_PYTHON.md) for installation and usage deta
 
 ```toml
 [dependencies]
-quantize-rs = "0.11"
+quantize-rs = "0.12"
 ```
 
 If Cargo stops with `kstring@2.0.5 requires rustc 1.96.0`, run
@@ -177,7 +177,7 @@ Use `SaveOptions::default().with_native_int4(true)` with
 For a supported Conv model, prepare representative preprocessed FP32 samples in
 an NPY file shaped `[samples,C,H,W]`. Measure accuracy on a separate held-out dataset.
 
-The model needs one FP32 image input. After 0.11.1, its batch and image sizes may be
+The model needs one FP32 image input. Since 0.12.0, its batch and image sizes may be
 [open](CALIBRATION.md#input-sizes) and stay open in the saved model, and
 [older opsets](CALIBRATION.md#older-opsets) from 7 on are converted. Version 0.11 needs a fixed
 `[1,C,H,W]` input and opset 13.
@@ -199,7 +199,7 @@ quantize_rs.quantize_with_calibration(
 Calibration tries several ways to choose the activation ranges and keeps the one whose outputs
 are closest to the FP32 model. The CLI prints these differences, Python returns them, and both
 warn if even the best one is large. To choose yourself, set `--method` (Python: `method`) to
-`minmax`, `percentile`, `percentile:NN`, `entropy` or `mse`. Versions after 0.11.1 do this; 0.11
+`minmax`, `percentile`, `percentile:NN`, `entropy` or `mse`. Since 0.12.0 this is the default; 0.11
 always used `percentile:99.99`. See [choosing a method](CALIBRATION.md#choosing-a-method).
 Activation ranges come from real inference; weight ranges come from the weights.
 Since 0.11.0, `calibrate` and `quantize_with_calibration` use symmetric per-channel weights by
@@ -209,12 +209,13 @@ Activations use scalar asymmetric UINT8
 parameters; `--activation-type int8` (Python: `activation_type="int8"`) restores the signed
 activations written by 0.10.0. With per-channel weights, BatchNormalization is
 [merged into Conv](CALIBRATION.md#batchnormalization). A ReLU whose output is quantized next is
-[replaced by that quantization](CALIBRATION.md#relu-and-relu6) (after 0.11.1). Missing data and
+[replaced by that quantization](CALIBRATION.md#relu-and-relu6) (since 0.12.0). Missing data and
 unsupported layouts return errors.
 
-**Calibration in 0.11 writes different models than 0.10** with the same command; the
-[changelog](CHANGELOG.md) lists how to keep each earlier setting. Since 0.10, calibration
-inserts activation QDQ and requires representative data. See [the calibration contract and migration](CALIBRATION.md).
+**Calibration in 0.12 writes different models than 0.11** with the same command.
+`--method percentile:99.99` (Python: `method`) restores the earlier method; the other changes have
+no option. The [changelog](CHANGELOG.md) has the details, also for earlier versions. Since 0.10,
+calibration inserts activation QDQ and requires representative data. See [the calibration contract and migration](CALIBRATION.md).
 INT4 and mixed precision belong to the weight-only path.
 
 For restricted matrix graphs, use `calibrate-matrix` with FP32 data shaped
@@ -295,11 +296,11 @@ were slower than their FP32 baselines on the measured machine.
 | GPT-2, symmetric per-channel weight INT8 | 37.2634 perplexity vs 36.6704 FP32 on a fixed 32,768-token prefix | 56.68% smaller | [GPT-2 coverage and results](eval/GPT2_EVALUATION.md) |
 
 Calibrated vision models with the default settings, on 2,625 Imagenette images and one x64 CPU
-with VNNI. All three ran faster than FP32 with one thread and lost up to about one point of
-accuracy. The last column is this version; 0.11 is shown for comparison:
+with VNNI. With 0.12, all three ran faster than FP32 with one thread and lost up to about one
+point of accuracy:
 
-| Model | FP32 top-1, latency | Calibrated with 0.11 | Calibrated, after 0.11.1 |
-|-------|---------------------|----------------------|--------------------------|
+| Model | FP32 top-1, latency | Calibrated with 0.11 | Calibrated with 0.12 |
+|-------|---------------------|----------------------|----------------------|
 | ResNet-18 | 75.31%, 30.5 ms | 75.24%, 12.7 ms | 75.31%, 10.6 ms |
 | MobileNetV2 | 78.21%, 8.7 ms | 76.00%, 7.7 ms | 77.37%, 4.7 ms |
 | SqueezeNet | 59.66%, 6.3 ms | 58.55%, 4.4 ms | 59.09%, 3.4 ms |

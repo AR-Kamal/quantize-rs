@@ -177,9 +177,9 @@ Neither table is part of a record.
 ## Choosing the method automatically
 
 [Full record](results/vision-auto-cpu.json): all three models as converted, on the same 2,625
-images. Without a method, the version after 0.11.1
-[compares three](../CALIBRATION.md#choosing-a-method) on 32 of the 100 calibration samples and
-uses the one with the smallest output error. The column "Automatic" is that result:
+images. Without a method, 0.12.0 [compares three](../CALIBRATION.md#choosing-a-method) on 32 of
+the 100 calibration samples and uses the one with the smallest output error. The column "Automatic"
+is that result:
 
 | Model | FP32 | 0.11.0 | `minmax` | `percentile:99.999` | `percentile:99.99` | Automatic | Automatic minus FP32, top-1 points |
 |-------|------|------|------|------|------|------|------|
@@ -257,14 +257,14 @@ the record.
 
 ## Speed of 18 models
 
-`eval/speed_check.py` compares the version after 0.11.1 with 0.11.0, using ONNX Runtime 1.22.1
+`eval/speed_check.py` compares 0.12.0 with 0.11.0, using ONNX Runtime 1.22.1
 ([full record](results/speed-x64-cpu.json)) and 1.32.0
 ([full record](results/speed-x64-cpu-ort-1.32.json)). YOLOX-nano is a published object detector.
 The others come from torchvision and have random weights, which do not affect speed. All were
 calibrated with `percentile:99.99`. "2.0x" means twice as fast as FP32; below 1.0x, calibration made
 the model slower. Two values stand for one and four threads. Only the last column is from 1.32.0.
 
-| Model | FP32, 1 thread | 0.11.0 | **Current** | Time against 0.11.0 | **Current** with ONNX Runtime 1.32 |
+| Model | FP32, 1 thread | 0.11.0 | **0.12.0** | Time against 0.11.0 | **0.12.0** with ONNX Runtime 1.32 |
 |-------|------|------|------|------|------|
 | ResNet-50 | 70.3 ms | 2.4x, 1.9x | **3.2x, 2.8x** | -21%, -33% | **3.0x, 2.9x** |
 | ResNet-18 | 29.2 ms | 2.5x, 1.9x | **3.0x, 2.3x** | -18%, -20% | **2.9x, 2.8x** |
