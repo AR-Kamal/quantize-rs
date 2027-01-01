@@ -309,10 +309,11 @@ Compare the columns only with each other; the test set makes absolute accuracy i
 published numbers. See the [vision evaluation](eval/VISION_EVALUATION.md) for methods and limits.
 
 Other networks gain more or less. Of [18 calibrated models](eval/VISION_EVALUATION.md#speed-of-18-models),
-those made of Conv and ReLU ran 1.1 to 3.5 times as fast as FP32. Networks with SiLU, HardSwish or
-GELU gain little. With ONNX Runtime 1.32, whose FP32 kernels are faster, EfficientNet-B0 and
-YOLOX-nano are even slower after calibration (0.7x to 0.8x). Measure your own model with the
-runtime that you use.
+those made of Conv and ReLU ran 1.1 to 3.5 times as fast as FP32 on two x64 CPUs and 1.5 to 3.9
+times on an ARM server. Networks with SiLU, HardSwish or GELU gain little on x64. With ONNX Runtime
+1.32, whose FP32 kernels are faster, some are even slower there after calibration: EfficientNet-B0
+and YOLOX-nano reached only 0.5x to 0.8x. Measure your own model with the hardware and the runtime
+that you use.
 
 The reports include dataset scope, model hashes, runtime settings, latency,
 process memory, and reproduction commands. They establish bounded regression

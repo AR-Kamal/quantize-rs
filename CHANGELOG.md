@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Calibrated vision models run more of their operators on integers, calibration chooses its method
 itself, and more models can be calibrated. On the tested x64 CPU, MobileNetV2 takes about 40% less
-time per image than with 0.11 and loses 0.8 points of accuracy against FP32 instead of 2.2.
+time per image than with 0.11 and loses 0.8 points of accuracy against FP32 instead of 2.2. On an
+ARM server, calibrated networks of Conv and ReLU ran 1.5 to 3.9 times as fast as FP32.
 **Calibrating the same model again gives a different result than 0.11.** See the
 [vision report](eval/VISION_EVALUATION.md) for measurements and limits.
 
